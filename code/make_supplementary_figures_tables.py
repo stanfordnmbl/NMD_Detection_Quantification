@@ -27,7 +27,8 @@ matplotlib.use("Agg")          # headless: build figures to files, never open wi
 import matplotlib.pyplot as plt
 from scipy import stats
 from sklearn.metrics import (roc_auc_score, average_precision_score,
-                             balanced_accuracy_score)
+                             balanced_accuracy_score, brier_score_loss)
+from sklearn.linear_model import LogisticRegression
 
 
 def view_sequentially(paths):
@@ -82,6 +83,9 @@ MEAS = [
     ("activ_logit", "ACTIVLIM Score"),
 ]
 COLORS = {"NMD": "#d1495b", "CTL": "#64748b"}
+# OOF (validation) vs held-out test colours, matching the main figures.
+VALID_COLOR = "#4f6fa8"
+TEST_COLOR  = "#2aa876"
 
 
 # ── Supp. Fig 1 — measure distribution histograms ─────────────────────────────
@@ -121,11 +125,11 @@ def make_supp_fig1_distributions():
         ax.set_xlabel(lab, fontsize=11, color="0.2")
         if c == "brooke":
             ax.set_xticks(np.arange(ilo, ihi + 1))
-        ax.set_ylabel("Number of visits" if i % 3 == 0 else "", fontsize=9, color="0.4")
-        ax.legend(frameon=False, fontsize=7.5, loc="best")
+        ax.set_ylabel("Number of visits" if i % 3 == 0 else "", fontsize=11, color="0.4")
+        ax.legend(frameon=False, fontsize=9, loc="best")
         for s in ["top", "right"]:
             ax.spines[s].set_visible(False)
-        ax.tick_params(labelsize=8)
+        ax.tick_params(labelsize=10)
     fig.suptitle("Distribution of visit-level demographic and functional measures",
                  fontsize=13, y=1.0)
     fig.tight_layout()
@@ -136,9 +140,239 @@ def make_supp_fig1_distributions():
     plt.close(fig)
 
 
+# ── Supp. Figs 2 & 3 — classifier operating point + calibration ───────────────
+# These describe the deployed 5-fold Transformer ensemble. Two prediction
+# samples are used: the pooled out-of-fold (OOF) validation set
+# (oof_validation_severity_transformer_<run>.csv: label, logit, fold, subid) and
+# the held-out test set (the Transformer test CSV: true_label, prob_disease_mean,
+# subid). OOF is the better-powered sample for calibration (far more controls),
+# so it carries the recalibration panel; the small test set appears only where it
+# is reliable. THR (0.5) is the shared decision threshold.
+
+def _op_metrics(y, p, thr=None):
+    """Confusion-matrix counts + sensitivity/specificity/PPV/NPV at `thr`."""
+    thr = THR if thr is None else thr
+    yp = (p >= thr).astype(int)
+    tp = int(((yp == 1) & (y == 1)).sum()); fp = int(((yp == 1) & (y == 0)).sum())
+    tn = int(((yp == 0) & (y == 0)).sum()); fn = int(((yp == 0) & (y == 1)).sum())
+    sd = lambda a, b: a / b if b else np.nan
+    return dict(TP=tp, FP=fp, TN=tn, FN=fn,
+                sens=sd(tp, tp + fn), spec=sd(tn, tn + fp),
+                ppv=sd(tp, tp + fp), npv=sd(tn, tn + fn),
+                bacc=0.5 * (sd(tp, tp + fn) + sd(tn, tn + fp)))
+
+
+def _cluster_boot_ci(y, p, ids, keys, thr=None, n_boot=5000, seed=17):
+    """Participant-clustered 95% bootstrap CIs for the _op_metrics in `keys`
+    (printed for the caption; the figure itself shows point estimates)."""
+    thr = THR if thr is None else thr
+    ids = np.asarray(ids); uniq = np.unique(ids)
+    where = {u: np.flatnonzero(ids == u) for u in uniq}
+    rng = np.random.default_rng(seed); acc = {k: [] for k in keys}
+    for _ in range(n_boot):
+        pick = rng.choice(uniq, size=uniq.size, replace=True)
+        idx = np.concatenate([where[u] for u in pick]); m = _op_metrics(y[idx], p[idx], thr)
+        for k in keys:
+            if np.isfinite(m[k]): acc[k].append(m[k])
+    return {k: (float(np.percentile(v, 2.5)), float(np.percentile(v, 97.5)))
+            for k, v in acc.items() if v}
+
+
+def _logit(p):   p = np.clip(p, 1e-6, 1 - 1e-6); return np.log(p / (1 - p))
+def _sigmoid(z): return 1.0 / (1.0 + np.exp(-z))
+
+
+def _platt_fit(z, y):
+    """Platt / logistic recalibration map on a score axis `z`. C=1e9 ≈ unpenalised
+    (robust across sklearn versions that differ on penalty='none')."""
+    return LogisticRegression(C=1e9, solver="lbfgs", max_iter=1000).fit(z.reshape(-1, 1), y)
+
+
+def _cal_slope(y, p):
+    """Cox calibration slope: logistic fit of outcome on the predicted logit
+    (slope 1 = perfectly calibrated spread)."""
+    return float(_platt_fit(_logit(p), y).coef_[0, 0])
+
+
+def _ece(y, p, n_bins=10):
+    """Expected calibration error (equal-width bins)."""
+    e = np.linspace(0, 1, n_bins + 1); s = 0.0
+    for i in range(n_bins):
+        sel = (p >= e[i]) & (p < e[i + 1]) if i < n_bins - 1 else (p >= e[i]) & (p <= e[i + 1])
+        if sel.sum():
+            s += sel.mean() * abs(y[sel].mean() - p[sel].mean())
+    return s
+
+
+def _reliability_pts(y, p, n_bins=10):
+    """Quantile-binned reliability points: (mean predicted, observed freq)."""
+    q = np.unique(np.quantile(p, np.linspace(0, 1, n_bins + 1)))
+    xs, ys = [], []
+    for i in range(len(q) - 1):
+        sel = (p >= q[i]) & (p < q[i + 1]) if i < len(q) - 2 else (p >= q[i]) & (p <= q[i + 1])
+        if sel.sum():
+            xs.append(p[sel].mean()); ys.append(y[sel].mean())
+    return np.array(xs), np.array(ys)
+
+
+def _load_test_transformer():
+    """Held-out test ensemble: (y, prob_disease_mean, subid)."""
+    d = pd.read_csv(RUNS["Transformer"])
+    return (d["true_label"].astype(int).to_numpy(),
+            d["prob_disease_mean"].astype(float).to_numpy(),
+            d["subid"].astype(str).to_numpy())
+
+
+def _load_oof_transformer():
+    """Pooled OOF validation: (y, prob, fold). Returns None if the CSV is absent."""
+    path = RUNS["Transformer"].replace("test_severity_transformer",
+                                       "oof_validation_severity_transformer")
+    if not os.path.isfile(path):
+        print(f"  [skip] OOF CSV not found: {path}")
+        return None
+    d = pd.read_csv(path)
+    return (d["label"].astype(int).to_numpy(),
+            _sigmoid(d["logit"].astype(float).to_numpy()),
+            d["fold"].astype(int).to_numpy(),
+            d["subid"].astype(str).to_numpy())
+
+
+def _style_axes(ax):
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+    for s in ("left", "bottom"):
+        ax.spines[s].set_color("0.65"); ax.spines[s].set_linewidth(0.8)
+    ax.tick_params(axis="both", which="major", labelsize=10, colors="0.25", width=0.8)
+    ax.grid(False)
+
+
+def _panel_label(ax, label, x=-0.05, y=1.02, size=15):
+    ax.text(x, y, label, transform=ax.transAxes, fontsize=size, fontweight="bold",
+            va="bottom", ha="right", color="0.2")
+
+
+def make_supp_fig2_confusion():
+    """Confusion matrices (OOF + held-out test) with sensitivity, specificity,
+    PPV and NPV read off the matrix margins. Counts, prevalence and 95% CIs are
+    printed for the caption."""
+    oof = _load_oof_transformer()
+    data = []
+    if oof is not None:
+        data.append(("Out-of-fold validation", oof[0], oof[1], oof[3]))
+    yt, pt, idst = _load_test_transformer()
+    data.append(("Held-out test", yt, pt, idst))
+
+    from matplotlib.patches import Rectangle
+    fig, axes = plt.subplots(1, len(data), figsize=(4.6 * len(data), 4.4), dpi=200)
+    axes = np.atleast_1d(axes)
+    for ax, (name, y, p, ids), lab in zip(axes, data, ["a", "b", "c"]):
+        m = _op_metrics(y, p)
+        cells = {(0, 0): ("TN", COLORS["CTL"]), (0, 1): ("FP", None),
+                 (1, 0): ("FN", None),          (1, 1): ("TP", COLORS["NMD"])}
+        strong = max(m["TN"], m["TP"]) or 1
+        for (i, j), (key, color) in cells.items():
+            v = m[key]
+            if color:
+                fc = color; alpha = 0.22 + 0.60 * (v / strong); tcol = "white" if alpha > 0.55 else "0.15"
+            else:
+                fc = "0.90"; alpha = 1.0; tcol = "0.45"
+            ax.add_patch(Rectangle((j, 1 - i), 1, 1, facecolor=fc, alpha=alpha,
+                                   edgecolor="white", lw=2.5))
+            ax.text(j + 0.5, 1 - i + 0.5, f"{v}", ha="center", va="center",
+                    fontsize=21, fontweight="bold", color=tcol)
+        margins = dict(sens=("Sensitivity", 2.10, 0.5), spec=("Specificity", 2.10, 1.5),
+                       npv=("NPV", 0.5, -0.28), ppv=("PPV", 1.5, -0.28))
+        for k, (mlab, mx, my) in margins.items():
+            ax.text(mx, my, f"{mlab}\n{m[k]:.2f}", ha=("left" if mx > 2 else "center"),
+                    va="center", fontsize=9.5, color="0.3", linespacing=1.3)
+        ax.set_xlim(0, 3.05); ax.set_ylim(-0.75, 2); ax.set_aspect("equal")
+        ax.set_xticks([0.5, 1.5]); ax.set_xticklabels(["Control", "NMD"])
+        ax.set_yticks([0.5, 1.5]); ax.set_yticklabels(["NMD", "Control"], rotation=90, va="center")
+        ax.set_xlabel("Predicted", fontsize=11, color="0.2")
+        ax.set_ylabel("Actual", fontsize=11, color="0.2")
+        ax.tick_params(length=0, labelsize=10, colors="0.25")
+        for s in ax.spines.values():
+            s.set_visible(False)
+        ax.set_title(name, fontsize=12, color="0.2", pad=10)
+        _panel_label(ax, lab, x=0.0, y=1.04)
+        # caption numbers
+        n = len(y); npos = int((y == 1).sum()); nneg = int((y == 0).sum())
+        cap = f"  [{name}] {n} visits (NMD={npos}, CTL={nneg}), prevalence={y.mean():.2f}"
+        if ids is not None:
+            cap += f", participants={len(np.unique(ids))}"
+            ci = _cluster_boot_ci(y, p, ids, ["sens", "spec", "ppv", "npv", "bacc"])
+            cap += "".join(f"\n      {k}={m[k]:.2f} [{ci[k][0]:.2f}, {ci[k][1]:.2f}]"
+                           for k in ["sens", "spec", "ppv", "npv", "bacc"])
+        print(cap)
+
+    fig.tight_layout(w_pad=3.0)
+    for ext in ("png", "pdf"):
+        fig.savefig(os.path.join(FIG_DIR, f"supplementary_fig2_confusion.{ext}"),
+                    dpi=200, bbox_inches="tight")
+    print("saved", os.path.join(FIG_DIR, "supplementary_fig2_confusion.png"))
+    plt.close(fig)
+
+
+def make_supp_fig3_calibration():
+    """Reliability diagrams for the predicted NMD probability: (a) raw scores
+    (OOF + test); (b) after out-of-fold (leave-one-fold-out) Platt recalibration.
+    The test set (few controls) is too small to re-estimate a reliability curve,
+    so panel b shows OOF only. Brier/ECE/slope are printed for the caption."""
+    oof = _load_oof_transformer()
+    if oof is None:
+        print("  [skip] Supp Fig 3: OOF CSV required for calibration.")
+        return
+    y_oof, p_oof, fold, _ = oof
+    z_oof = _logit(p_oof)
+    yt, pt, _ = _load_test_transformer()
+
+    # OOF recalibration: leave-one-fold-out Platt (fit on K-1 folds, apply to held-out fold)
+    p_oof_cal = np.empty_like(p_oof)
+    for f in np.unique(fold):
+        tr, te = fold != f, fold == f
+        p_oof_cal[te] = _platt_fit(z_oof[tr], y_oof[tr]).predict_proba(z_oof[te].reshape(-1, 1))[:, 1]
+
+    def _lab(name, y, p):
+        return f"{name} (ECE {_ece(y, p):.2f}, slope {_cal_slope(y, p):.2f})"
+
+    panels = [("Raw probabilities",
+               [("Out-of-fold validation", y_oof, p_oof, VALID_COLOR, "o"),
+                ("Held-out test",          yt,    pt,    TEST_COLOR,  "s")]),
+              ("After recalibration (Platt)",
+               [("Out-of-fold validation", y_oof, p_oof_cal, VALID_COLOR, "o")])]
+
+    fig, axes = plt.subplots(1, 2, figsize=(10.0, 5.2), dpi=200)
+    for ax, (title, series), pl in zip(axes, panels, ["a", "b"]):
+        ax.plot([0, 1], [0, 1], ls="--", color="0.6", lw=1, zorder=1)
+        for name, y, p, c, mk in series:
+            xs, ys = _reliability_pts(y, p)
+            ax.plot(xs, ys, color=c, marker=mk, ms=6.5, lw=1.9, label=_lab(name, y, p), zorder=3)
+        ax.set_xlim(-0.02, 1.02); ax.set_ylim(-0.02, 1.02); ax.set_aspect("equal")
+        ax.set_xlabel("Mean predicted probability (NMD)", fontsize=11, color="0.2")
+        ax.set_ylabel("Observed NMD frequency", fontsize=11, color="0.2")
+        ax.set_title(title, fontsize=12, color="0.2", y=1.02)
+        _style_axes(ax)
+        ax.legend(frameon=False, loc="upper left", fontsize=9)
+        _panel_label(ax, pl, x=-0.05, y=1.02)
+    fig.tight_layout()
+    for ext in ("png", "pdf"):
+        fig.savefig(os.path.join(FIG_DIR, f"supplementary_fig3_calibration.{ext}"),
+                    dpi=200, bbox_inches="tight")
+    print("saved", os.path.join(FIG_DIR, "supplementary_fig3_calibration.png"))
+    for nm, y, p in [("OOF raw", y_oof, p_oof), ("OOF recalibrated", y_oof, p_oof_cal),
+                     ("Test raw", yt, pt)]:
+        print(f"  [{nm}] Brier={brier_score_loss(y, p):.3f} ECE={_ece(y, p):.3f} "
+              f"slope={_cal_slope(y, p):.2f}")
+    plt.close(fig)
+
+
 def generate_supp_figures():
     print("-- Supplementary Fig 1: measure distribution histograms --")
     make_supp_fig1_distributions()
+    print("-- Supplementary Fig 2: confusion matrices / operating-point metrics --")
+    make_supp_fig2_confusion()
+    print("-- Supplementary Fig 3: probability calibration --")
+    make_supp_fig3_calibration()
 
 
 
@@ -565,7 +799,8 @@ if __name__ == "__main__":
 
     # View the supplementary figure + rendered supp-table images one at a time:
     # each opens in a window and closing it advances to the next.
-    to_view  = [os.path.join(FIG_DIR, "supplementary_fig1_distributions.png")]
+    to_view  = [os.path.join(FIG_DIR, f"supplementary_fig{n}.png") for n in
+                ("1_distributions", "2_confusion", "3_calibration")]
     to_view += [os.path.join(OUTDIR, "latex_tables", f"{n}.png") for n in
                 ("supp_table1_classification", "supp_table2_convergent", "supp_table3_kinematic")]
     view_sequentially([p for p in to_view if os.path.isfile(p)])
