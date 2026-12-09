@@ -156,17 +156,57 @@ def cliffs_delta(x, y):
     return (gt - lt) / denom if denom else np.nan
  
  
-def bootstrap_ci_delta(x, y, n_boot=5000, seed=7, alpha=0.05):
+def bootstrap_ci_delta(x, y, ids_x=None, ids_y=None, n_boot=5000, seed=7, alpha=0.05):
+    """95% bootstrap CI for Cliff's delta between groups x and y. When participant
+    ids are given for each group, resampling is at the participant level (draw
+    participants with replacement, keep all of their visits); otherwise visits are
+    resampled. A participant belongs to exactly one group, so the groups' clusters
+    are resampled independently."""
     brng = np.random.default_rng(seed)
     x, y = np.asarray(x), np.asarray(y)
+
+    def _resample(arr, ids):
+        if ids is None:
+            return brng.choice(arr, size=arr.size, replace=True)
+        ids = np.asarray(ids); uniq = np.unique(ids)
+        where = {u: np.where(ids == u)[0] for u in uniq}
+        pick = brng.choice(uniq, size=uniq.size, replace=True)
+        return arr[np.concatenate([where[u] for u in pick])]
+
     deltas = np.array([
-        cliffs_delta(brng.choice(x, size=x.size, replace=True),
-                     brng.choice(y, size=y.size, replace=True))
+        cliffs_delta(_resample(x, ids_x), _resample(y, ids_y))
         for _ in range(n_boot)
     ])
     return (float(np.median(deltas)),
             float(np.quantile(deltas, alpha/2)),
             float(np.quantile(deltas, 1-alpha/2)))
+
+
+def _clustered_regband(ax, x, y, ids, line_kws, band_color, band_alpha,
+                       n_boot=1000, seed=13, npts=100):
+    """Linear fit with a participant-clustered 95% bootstrap band, replacing
+    seaborn's visit-level regplot band. Each draw resamples participants (all of
+    their visits) and refits the line; the band is the pointwise 2.5-97.5
+    percentile of the refit lines over an x grid."""
+    x = np.asarray(x, float); y = np.asarray(y, float); ids = np.asarray(ids)
+    ok = ~(np.isnan(x) | np.isnan(y))
+    x, y, ids = x[ok], y[ok], ids[ok]
+    grid = np.linspace(x.min(), x.max(), npts)
+    uniq = np.unique(ids); where = {u: np.where(ids == u)[0] for u in uniq}
+    rng = np.random.default_rng(seed)
+    fits = []
+    for _ in range(n_boot):
+        idx = np.concatenate([where[u] for u in rng.choice(uniq, size=uniq.size, replace=True)])
+        if np.unique(x[idx]).size < 2:
+            continue
+        b, a = np.polyfit(x[idx], y[idx], 1)
+        fits.append(a + b * grid)
+    fits = np.vstack(fits)
+    lo, hi = np.percentile(fits, 2.5, axis=0), np.percentile(fits, 97.5, axis=0)
+    b0, a0 = np.polyfit(x, y, 1)
+    ax.fill_between(grid, lo, hi, color=band_color, alpha=band_alpha,
+                    edgecolor="none", zorder=1)
+    ax.plot(grid, a0 + b0 * grid, **line_kws)
  
  
 def foldnum(col):
@@ -359,14 +399,16 @@ def load_data(ctl_mean, ctl_std, test_csv=None, verbose=True):
 # ── 2) Threshold selection and metrics ─────────────────────────────────────────
  
 def select_threshold():
-    val_y_all, val_p_all = [], []
+    val_y_all, val_p_all, val_id_all = [], [], []
     for fold in range(1, K+1):
         d = np.load(os.path.join(CV_PRED_DIR, f"cv_fold{fold}_val_preds.npz"),
                     allow_pickle=True)
         val_y_all.append(np.asarray(d["y"]).reshape(-1))
         val_p_all.append(np.asarray(d["p"]).reshape(-1))
-    y_oof = np.concatenate(val_y_all)
-    p_oof = np.concatenate(val_p_all)
+        val_id_all.append(np.asarray(d["subid"]).reshape(-1))
+    y_oof   = np.concatenate(val_y_all)
+    p_oof   = np.concatenate(val_p_all)
+    ids_oof = np.concatenate(val_id_all)
     # Balanced accuracy is reported at a FIXED 0.5 probability threshold. The
     # predicted probabilities are well separated, so bACC is insensitive to the
     # threshold (a data-driven Youden's J cutoff gives near-identical values),
@@ -374,7 +416,7 @@ def select_threshold():
     # and applying it to another (the ensemble test set). AUROC/AUPRC — the
     # primary metrics — are threshold-independent.
     thr_star = 0.5
-    return thr_star, y_oof, p_oof
+    return thr_star, y_oof, p_oof, ids_oof
  
  
 def compute_fold_metrics(thr_star, y_oof, p_oof, df):
@@ -451,7 +493,7 @@ def _metric_ci(y, p, thr, ids=None, n_boot=5000, seed=0):
                 float(np.percentile(boots[m], 97.5))) for m in METRICS}
 
 
-def save_fold_metrics_table(val_df, y_true, p_test_ens, thr_star, out_dir):
+def save_fold_metrics_table(val_df, y_true, p_test_ens, thr_star, out_dir, ids_test=None):
     """Supplementary table: per-fold out-of-fold (OOF) validation metrics, their
     mean +/- SD across folds (fold-to-fold stability), and the held-out-test
     ensemble with 95% bootstrap CI. One column per metric."""
@@ -462,7 +504,7 @@ def save_fold_metrics_table(val_df, y_true, p_test_ens, thr_star, out_dir):
                      **{m: f"{r[m]:.2f}" for m in METRICS}})
     rows.append({"Split": "OOF mean ± SD",
                  **{m: f"{val_df[m].mean():.2f} ± {val_df[m].std():.2f}" for m in METRICS}})
-    ci = _metric_ci(y_true, p_test_ens, thr_star, ids=None, seed=2)
+    ci = _metric_ci(y_true, p_test_ens, thr_star, ids=ids_test, seed=2)
     rows.append({"Split": "Held-out test (ensemble) [95% CI]",
                  **{m: f"{ci[m][0]:.2f} [{ci[m][1]:.2f}, {ci[m][2]:.2f}]" for m in METRICS}})
     out  = pd.DataFrame(rows)[["Split"] + METRICS]
@@ -472,12 +514,13 @@ def save_fold_metrics_table(val_df, y_true, p_test_ens, thr_star, out_dir):
     return path
 
 
-def plot_fig2(y_oof, p_oof, y_true, p_test_ens, thr_star):
+def plot_fig2(y_oof, p_oof, y_true, p_test_ens, thr_star, ids_oof=None, ids_test=None):
     # Panel a reports the SAME predictors as panel b and the rest of the paper:
     # pooled-OOF validation and the ensemble-averaged test set. CIs are 95%
-    # bootstrap intervals resampled over visits (same for validation and test).
-    val_ci  = _metric_ci(y_oof,  p_oof,      thr_star, ids=None, seed=1)
-    test_ci = _metric_ci(y_true, p_test_ens, thr_star, ids=None, seed=2)
+    # bootstrap intervals resampled at the participant level (cluster bootstrap:
+    # participants drawn with replacement, all of their visits retained).
+    val_ci  = _metric_ci(y_oof,  p_oof,      thr_star, ids=ids_oof,  seed=1)
+    test_ci = _metric_ci(y_true, p_test_ens, thr_star, ids=ids_test, seed=2)
     # Main-figure panel a shows the three headline metrics; sensitivity and
     # specificity are reported in the supplementary per-fold table instead.
     fig_metrics = ["AUROC", "AUPRC", "bACC"]
@@ -589,9 +632,11 @@ def plot_fig3(df, threshold_z=None):
         d = d.dropna(subset=["clinical_diagnosis", "severity_z"])
         ctl = d.loc[d.clinical_diagnosis == "CTL", "severity_z"].to_numpy()
         nmd = d.loc[d.clinical_diagnosis != "CTL", "severity_z"].to_numpy()
+        ctl_ids = d.loc[d.clinical_diagnosis == "CTL", "subid"].to_numpy()
+        nmd_ids = d.loc[d.clinical_diagnosis != "CTL", "subid"].to_numpy()
         nd = d.loc[d.clinical_diagnosis != "CTL", ["severity_z", "clinical_diagnosis"]]
         pt = cliffs_delta(nmd, ctl)
-        _, lo, hi = bootstrap_ci_delta(nmd, ctl)
+        _, lo, hi = bootstrap_ci_delta(nmd, ctl, ids_x=nmd_ids, ids_y=ctl_ids)
         print(f"  Cliff's delta ({'held-out test ' if la == 'a' else 'OOF validation'}): "
               f"{pt:.3f} [{lo:.3f}, {hi:.3f}]   (NMD n={len(nmd)}, CTL n={len(ctl)})")
         bp = axA.boxplot([ctl, nmd], vert=False,
@@ -718,12 +763,10 @@ def plot_fig5_tft(df):
                        s=18, alpha=0.90, color=PALETTE.get(str(diag), "0.5"),
                        edgecolors="white", linewidths=0.35, zorder=3)
  
-        sns.regplot(data=d, x="severity_z", y=col, ax=ax,
-                    scatter=False, ci=95,
-                    line_kws=dict(color="0.35", linewidth=0.8, zorder=4))
-        for coll in ax.collections:
-            if coll.__class__.__name__ == "PolyCollection":
-                coll.set_facecolor("0.7"); coll.set_alpha(0.20); coll.set_edgecolor("none")
+        _clustered_regband(ax, d["severity_z"].to_numpy(), d[col].to_numpy(),
+                           d["subid"].to_numpy(),
+                           line_kws=dict(color="0.35", linewidth=0.8, zorder=4),
+                           band_color="0.7", band_alpha=0.20)
  
         # add top headroom so the annotation always sits above the data cloud
         y0, y1 = ax.get_ylim()
@@ -800,13 +843,11 @@ def plot_fig4_activlim(df):
                    s=28, alpha=0.90, color=PALETTE.get(diag, "0.5"),
                    edgecolors="white", linewidths=0.4, zorder=3)
 
-    # Regression line on all participants
-    sns.regplot(data=d_all, x="severity_z", y="activ_val", ax=ax,
-                scatter=False, ci=95,
-                line_kws=dict(color="0.25", linewidth=1.0, zorder=4))
-    for coll in ax.collections:
-        if coll.__class__.__name__ == "PolyCollection":
-            coll.set_facecolor("0.6"); coll.set_alpha(0.15); coll.set_edgecolor("none")
+    # Regression line on all participants, with a participant-clustered band
+    _clustered_regband(ax, d_all["severity_z"].to_numpy(), d_all["activ_val"].to_numpy(),
+                       d_all["subid"].to_numpy(),
+                       line_kws=dict(color="0.25", linewidth=1.0, zorder=4),
+                       band_color="0.6", band_alpha=0.15)
 
     # Zoom out so points aren't crammed against the axes.
     ax.margins(x=0.13, y=0.16)
@@ -850,17 +891,20 @@ def generate_figures():
     print(f"{'='*66}")
 
     # Operating threshold + OOF control reference (from OOF validation preds).
-    thr_star, y_oof, p_oof = select_threshold()
+    thr_star, y_oof, p_oof, ids_oof = select_threshold()
     ctl_mean, ctl_std      = compute_ctl_reference(verbose=False)
     df = load_data(ctl_mean, ctl_std, verbose=False)
+    ids_test = df["subid"].to_numpy()   # participant ids aligned to y_true/p_test_ens
     logit_thr   = float(np.log(thr_star / (1 - thr_star)))
     threshold_z = (logit_thr - ctl_mean) / ctl_std
 
     print(f"\n{'-'*66}\n  FIGURE 2  -  Classification performance\n{'-'*66}")
     val_df, test_df, y_true, p_test_ens = compute_fold_metrics(thr_star, y_oof, p_oof, df)
-    plot_fig2(y_oof, p_oof, y_true, p_test_ens, thr_star)
+    plot_fig2(y_oof, p_oof, y_true, p_test_ens, thr_star,
+              ids_oof=ids_oof, ids_test=ids_test)
     save_fold_metrics_table(val_df, y_true, p_test_ens, thr_star,
-                            os.path.join(os.path.dirname(FIG_DIR), "supp_tables"))
+                            os.path.join(os.path.dirname(FIG_DIR), "supp_tables"),
+                            ids_test=ids_test)
 
     print(f"\n{'-'*66}\n  FIGURE 3  -  Severity score distribution (held-out test + OOF)\n{'-'*66}")
     plot_fig3(df, threshold_z)

@@ -410,9 +410,10 @@ CLINICAL = [
 K       = 5
 N_BOOT  = 5000
 SEED    = 17
-# Resampling unit for the paired bootstrap. False -> resample VISITS (the unit
-# of analysis, matching the main-text figures); True -> resample PARTICIPANTS.
-CLUSTER_BY_PARTICIPANT = False
+# Resampling unit for the paired bootstrap. True -> cluster bootstrap by
+# PARTICIPANT (draw participants with replacement, keep all of their visits),
+# matching the main-text figures; False -> resample VISITS.
+CLUSTER_BY_PARTICIPANT = True
 
 
 def configure(run_dir, demographics, csv_dir=None):
