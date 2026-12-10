@@ -783,6 +783,7 @@ def plot_fig5_tft(df):
         ax.set_title(title, fontsize=9, pad=4, color="0.2")
         ax.set_xlabel(X_LABEL_SEVERITY, fontsize=7.5, color="0.4")
         ax.set_ylabel(ylabel, fontsize=8, color="0.4")
+        ax.set_xlim(-2, 6)   # shared severity x-range across Figs 3-5
         style_axis_corr(ax)
         panel_label(ax, ["a", "b", "c", "d"][i])
         present_diags.update(d["clinical_diagnosis"].unique())
@@ -860,6 +861,7 @@ def plot_fig4_activlim(df):
  
     ax.set_xlabel(X_LABEL_SEVERITY, fontsize=10)
     ax.set_ylabel("ACTIVLIM score", fontsize=10)
+    ax.set_xlim(-2, 6)   # shared severity x-range across Figs 3-5
     style_axis_corr(ax)
  
     # Legend inside the (sparse) upper-right corner — the correlation is
