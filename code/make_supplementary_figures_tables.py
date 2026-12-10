@@ -666,92 +666,6 @@ def _compute_activity_scores():
     return pd.DataFrame(rows)
 
 
-def _partial_spearman(x, y, z):
-    """Partial Spearman correlation of x and y controlling for z. Rank-transform,
-    residualize x and y on z, correlate the residuals. Returns (r, p, n)."""
-    m = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
-    x, y, z = x[m], y[m], z[m]
-    n = len(x)
-    if n < 5:
-        return np.nan, np.nan, n
-    xr, yr, zr = stats.rankdata(x), stats.rankdata(y), stats.rankdata(z)
-    Z = np.column_stack([np.ones(n), zr])
-    rx = xr - Z @ np.linalg.lstsq(Z, xr, rcond=None)[0]
-    ry = yr - Z @ np.linalg.lstsq(Z, yr, rcond=None)[0]
-    r = np.corrcoef(rx, ry)[0, 1]
-    dfree = n - 3                      # n - 2 - 1 covariate
-    t = r * np.sqrt(dfree / max(1 - r ** 2, 1e-12))
-    p = 2 * stats.t.sf(abs(t), dfree)
-    return r, p, n
-
-
-def make_supp_fig5_demographics():
-    """Supp. Fig 5 — confounder check: severity score versus age and BMI, by group.
-    Uses the continuous out-of-fold validation logits, normalized to the out-of-fold
-    control reference, and the demographic values from the participant-info CSV. Each
-    panel draws NMD and control visits and annotates the age/BMI-adjusted partial
-    Spearman correlation within each group. Mirrors the standalone
-    supp_severity_demographics.py. Builds under --skip-inference (OOF CSV + demographics)."""
-    oof_path = RUNS["Transformer"].replace("test_severity_transformer",
-                                           "oof_validation_severity_transformer")
-    if not os.path.isfile(oof_path):
-        print(f"  [skip] Supp Fig 5: OOF CSV not found ({os.path.basename(oof_path)})")
-        return
-    oof = pd.read_csv(oof_path)
-    oof["subid"] = oof["subid"].astype(str).str.strip()
-    oof["visit"] = oof["visit"].astype(int)
-    cm = oof.loc[oof.label == 0, "logit"].mean()
-    cs = max(oof.loc[oof.label == 0, "logit"].std(), 1e-6)
-    oof["severity_z"] = (oof["logit"] - cm) / cs
-
-    demo = pd.read_csv(REDCAP_CSV)
-    demo["subid"] = demo["subid"].astype(str).str.strip()
-    demo["visit"] = demo["visit"].astype(int)
-    for c in ("age", "height", "weight"):
-        demo[c] = pd.to_numeric(demo[c], errors="coerce")
-    demo["bmi"] = demo["weight"] / demo["height"] ** 2
-    df = oof.merge(demo[["subid", "visit", "age", "bmi"]], on=["subid", "visit"], how="left")
-    df["grp"] = np.where(df.label == 0, "CTL", "NMD")
-
-    panels = [("age", "Age (years)", "bmi", "BMI"),
-              ("bmi", "BMI (kg/m$^2$)", "age", "age")]
-    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.8), dpi=200)
-    for ax, lab, (xcol, xlab, covar, covlab) in zip(axes, ["a", "b"], panels):
-        for grp in ("NMD", "CTL"):
-            g = df[df.grp == grp].dropna(subset=[xcol, "severity_z", covar])
-            ax.scatter(g[xcol], g["severity_z"], s=15, alpha=0.6, color=COLORS[grp],
-                       edgecolors="white", linewidths=0.25, zorder=2,
-                       label=f"{grp} (n={len(g)})")
-            if len(g) > 2:
-                b  = np.polyfit(g[xcol], g["severity_z"], 1)
-                xs = np.linspace(g[xcol].min(), g[xcol].max(), 50)
-                ax.plot(xs, np.polyval(b, xs), color=COLORS[grp], lw=2, zorder=3)
-        txt = []
-        for grp in ("CTL", "NMD"):
-            g = df[df.grp == grp]
-            r, p, n = _partial_spearman(g[xcol].to_numpy(float),
-                                        g["severity_z"].to_numpy(float),
-                                        g[covar].to_numpy(float))
-            txt.append(f"within {grp}: partial ρ = {r:+.2f} (p = {p:.2f})")
-        ax.text(0.03, 0.97, "\n".join(txt) + f"\n(adjusted for {covlab})",
-                transform=ax.transAxes, ha="left", va="top", fontsize=8.5, color="0.25",
-                bbox=dict(facecolor="white", edgecolor="0.85", alpha=0.9))
-        ax.axhline(0, color="0.7", lw=0.8, ls="--", zorder=1)
-        ax.set_xlabel(xlab, fontsize=11, color="0.2")
-        ax.set_ylabel("Severity score (SDs above mean healthy control)", fontsize=11, color="0.2")
-        _style_axes(ax)
-        _panel_label(ax, lab, x=-0.08, y=1.02)
-        ax.legend(frameon=False, fontsize=8.5, loc="lower right")
-    fig.tight_layout()
-    for ext in ("png", "pdf"):
-        fig.savefig(os.path.join(FIG_DIR, f"supplementary_fig5_demographics.{ext}"),
-                    dpi=200, bbox_inches="tight")
-    print("saved", os.path.join(FIG_DIR, "supplementary_fig5_demographics.png"))
-    nN = int((df.grp == "NMD").sum()); nC = int((df.grp == "CTL").sum())
-    print(f"  [Supp Fig 5] OOF visits NMD={nN} CTL={nC}")
-    plt.close(fig)
-
-
 def generate_supp_figures():
     print("-- Supplementary Fig 1: measure distribution histograms --")
     make_supp_fig1_distributions()
@@ -761,8 +675,6 @@ def generate_supp_figures():
     make_supp_fig3_calibration()
     print("-- Supplementary Fig 4: activity-combination stability --")
     make_supp_fig4_activity_stability()
-    print("-- Supplementary Fig 5: severity vs demographics (confounder check) --")
-    make_supp_fig5_demographics()
     # (Per-activity functional indicators are now Supplementary Tables 4 & 5.)
 
 
@@ -1463,8 +1375,7 @@ if __name__ == "__main__":
     # View the supplementary figure + rendered supp-table images one at a time:
     # each opens in a window and closing it advances to the next.
     to_view  = [os.path.join(FIG_DIR, f"supplementary_fig{n}.png") for n in
-                ("1_distributions", "2_confusion", "3_calibration", "4_activity_stability",
-                 "5_demographics")]
+                ("1_distributions", "2_confusion", "3_calibration", "4_activity_stability")]
     to_view += [os.path.join(OUTDIR, "latex_tables", f"{n}.png") for n in
                 ("supp_table1_classification", "supp_table2_convergent", "supp_table3_kinematic",
                  "supp_table4_activity_classification", "supp_table5_activity_convergent",
