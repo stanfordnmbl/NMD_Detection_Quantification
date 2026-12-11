@@ -186,7 +186,7 @@ def table3_body():
     return "\n".join(lines)
 
 
-def comparison_body(csv_path, row_header="Measure"):
+def comparison_body(csv_path, row_header="Measure", section_header="Section"):
     """Section | <row_header> | <one column per data column>. Data columns are
     whatever the CSV carries after Section & Measure. Used for the model-comparison
     tables (row_header 'Measure') and the per-activity tables (row_header 'Activity').
@@ -196,7 +196,7 @@ def comparison_body(csv_path, row_header="Measure"):
     models   = [c for c in df.columns if c not in ("Section", row_col)]
     sections = list(dict.fromkeys(df["Section"]))     # preserve order
     colspec  = "ll" + "c" * len(models)
-    header   = " & ".join(["Section", row_header] + [fmt_text(m) for m in models]) + r" \\"
+    header   = " & ".join([section_header, row_header] + [fmt_text(m) for m in models]) + r" \\"
     lines = [rf"\begin{{tabular}}{{{colspec}}}", r"\toprule", header, r"\midrule"]
     for si, sec in enumerate(sections):
         block = df[df["Section"] == sec]
@@ -343,16 +343,16 @@ def render_supp_tables(supp_tables_dir):
     supp5 = os.path.join(supp_tables_dir, "supplementary_table5_activity_convergent_validity.csv")
     if os.path.isfile(supp4):
         bodies["supp_table4_activity_classification"] = (
-            "tab:supp-activity-classification", comparison_body(supp4, row_header="Activity"))
+            "tab:supp-activity-classification", comparison_body(supp4, row_header="Activity", section_header=""))
     if os.path.isfile(supp5):
         bodies["supp_table5_activity_convergent"] = (
-            "tab:supp-activity-convergent", comparison_body(supp5, row_header="Activity"))
+            "tab:supp-activity-convergent", comparison_body(supp5, row_header="Activity", section_header=""))
     supp6 = os.path.join(supp_tables_dir, "supplementary_table6_disease_only_convergent.csv")
     if os.path.isfile(supp6):
         bodies["supp_table6_disease_only"] = (
-            "tab:supp-disease-only", comparison_body(supp6))
+            "tab:supp-disease-only", comparison_body(supp6, section_header=""))
     supp7 = os.path.join(supp_tables_dir, "supplementary_table7_site_generalization.csv")
     if os.path.isfile(supp7):
         bodies["supp_table7_site_generalization"] = (
-            "tab:supp-site", comparison_body(supp7, row_header="Metric"))
+            "tab:supp-site", comparison_body(supp7, row_header="Metric", section_header=""))
     _render(bodies, os.path.join(supp_tables_dir, "latex_tables"), "supp_tables_latex.tex")

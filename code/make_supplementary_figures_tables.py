@@ -280,35 +280,39 @@ def make_supp_fig2_confusion():
     axes = np.atleast_1d(axes)
     for ax, (name, y, p, ids), lab in zip(axes, data, ["a", "b", "c"]):
         m = _op_metrics(y, p)
-        ctl_cell = "#3b82f6"   # blue for the control diagonal cells (was slate blue-grey)
-        cells = {(0, 0): ("TN", ctl_cell),      (0, 1): ("FP", None),
+        # diagonal (correct) cells filled a single uniform red; off-diagonal (errors) light grey
+        cells = {(0, 0): ("TN", COLORS["NMD"]), (0, 1): ("FP", None),
                  (1, 0): ("FN", None),          (1, 1): ("TP", COLORS["NMD"])}
-        strong = max(m["TN"], m["TP"]) or 1
         for (i, j), (key, color) in cells.items():
             v = m[key]
             if color:
-                fc = color; alpha = 0.22 + 0.60 * (v / strong); tcol = "white" if alpha > 0.55 else "0.15"
+                fc = color; alpha = 0.82; tcol = "white"
             else:
                 fc = "0.90"; alpha = 1.0; tcol = "0.45"
             ax.add_patch(Rectangle((j, 1 - i), 1, 1, facecolor=fc, alpha=alpha,
                                    edgecolor="white", lw=2.5))
             ax.text(j + 0.5, 1 - i + 0.5, f"{v}", ha="center", va="center",
                     fontsize=21, fontweight="bold", color=tcol)
-        margins = dict(sens=("Sensitivity", 2.10, 0.5), spec=("Specificity", 2.10, 1.5),
-                       npv=("NPV", 0.5, -0.28), ppv=("PPV", 1.5, -0.28))
+        # sens/spec to the right of the rows, NPV/PPV beneath the columns
+        margins = dict(sens=("Sensitivity", 2.12, 0.5), spec=("Specificity", 2.12, 1.5),
+                       npv=("NPV", 0.5, -0.34), ppv=("PPV", 1.5, -0.34))
         for k, (mlab, mx, my) in margins.items():
             ax.text(mx, my, f"{mlab}\n{m[k]:.2f}", ha=("left" if mx > 2 else "center"),
                     va="center", fontsize=9.5, color="0.3", linespacing=1.3)
-        ax.set_xlim(0, 3.05); ax.set_ylim(-0.75, 2); ax.set_aspect("equal")
-        ax.set_xticks([0.5, 1.5]); ax.set_xticklabels(["Control", "NMD"])
-        ax.set_yticks([0.5, 1.5]); ax.set_yticklabels(["NMD", "Control"], rotation=90, va="center")
-        ax.set_xlabel("Predicted", fontsize=11, color="0.2")
-        ax.set_ylabel("Actual", fontsize=11, color="0.2")
-        ax.tick_params(length=0, labelsize=10, colors="0.25")
+        # Predicted-class column headers ABOVE the matrix (adjacent, not past NPV/PPV)
+        ax.text(0.5, 2.16, "CTL", ha="center", va="center", fontsize=10, color="0.25")
+        ax.text(1.5, 2.16, "NMD", ha="center", va="center", fontsize=10, color="0.25")
+        ax.text(1.0, 2.54, "Predicted", ha="center", va="center", fontsize=11, color="0.2")
+        # Actual-class row headers on the left; "Actual" centered on the matrix
+        ax.text(-0.14, 1.5, "CTL", rotation=90, ha="center", va="center", fontsize=10, color="0.25")
+        ax.text(-0.14, 0.5, "NMD", rotation=90, ha="center", va="center", fontsize=10, color="0.25")
+        ax.text(-0.52, 1.0, "Actual", rotation=90, ha="center", va="center", fontsize=11, color="0.2")
+        ax.set_xlim(-0.75, 3.05); ax.set_ylim(-0.90, 2.90); ax.set_aspect("equal")
+        ax.set_xticks([]); ax.set_yticks([])
         for s in ax.spines.values():
             s.set_visible(False)
-        ax.set_title(name, fontsize=12, color="0.2", pad=10)
-        _panel_label(ax, lab, x=0.0, y=1.04)
+        ax.set_title(name, fontsize=12, color="0.2", pad=14)
+        _panel_label(ax, lab, x=0.0, y=1.02)
         # caption numbers
         n = len(y); npos = int((y == 1).sum()); nneg = int((y == 0).sum())
         cap = f"  [{name}] {n} visits (NMD={npos}, CTL={nneg}), prevalence={y.mean():.2f}"
@@ -511,10 +515,10 @@ def make_supp_fig4_activity_stability():
     present = [d for d in DIAG_ORDER if d in set(df.diag.unique())]
     loo = df[df.subset_size == df.n_total - 1].copy()   # exactly one activity withheld
 
-    fig, axes = plt.subplots(1, 3, figsize=(15.6, 4.7), dpi=200)
+    fig, axes = plt.subplots(2, 2, figsize=(11.5, 9.2), dpi=200)
 
     # ── panel a — leave-one-activity-out: one activity withheld vs. all ──
-    ax = axes[0]
+    ax = axes[0, 0]
     ax.axhline(THR, color="0.8", lw=0.8, zorder=0); ax.axvline(THR, color="0.8", lw=0.8, zorder=0)
     ax.add_patch(Rectangle((0, THR), THR, 1 - THR, facecolor="0.92", edgecolor="none", zorder=0))
     ax.add_patch(Rectangle((THR, 0), 1 - THR, THR, facecolor="0.92", edgecolor="none", zorder=0))
@@ -530,7 +534,7 @@ def make_supp_fig4_activity_stability():
     _style_axes(ax); _panel_label(ax, "a", x=-0.10, y=1.02)
 
     # ── panel b — influence of each specific activity (which activities matter) ──
-    ax = axes[1]
+    ax = axes[0, 1]
     # keep activities performed by enough visits (drops e.g. TUG line, n<20)
     _counts = loo.groupby("dropped").size()
     _keep = set(_counts[_counts >= 20].index)
@@ -556,7 +560,7 @@ def make_supp_fig4_activity_stability():
     _style_axes(ax); _panel_label(ax, "b", x=-0.34, y=1.02)
 
     # ── panel c — stability vs. number of activities withheld (all subsets) ──
-    ax = axes[2]
+    ax = axes[1, 0]
     ks = [k for k in sorted(df.k.unique()) if k >= 1 and (df.k == k).sum() >= 15]
     agree = [100 * (1 - df.loc[df.k == k, "flip"].mean()) for k in ks]
     # one bar per number removed: the % computed over ALL subsets that remove
@@ -569,15 +573,17 @@ def make_supp_fig4_activity_stability():
     ax.set_title("Stability vs. activities removed", fontsize=12, color="0.2", pad=8)
     _style_axes(ax); _panel_label(ax, "c", x=-0.16, y=1.02)
 
-    # shared diagnosis legend (panels a, b) — styled as in main-text Fig. 4
+    # ── 4th cell (bottom-right): dedicated legend panel, larger and roomier ──
+    ax_leg = axes[1, 1]
+    ax_leg.axis("off")
     handles = [Line2D([0], [0], marker="o", color="none", markerfacecolor=dcol(d),
-                      markeredgecolor="white", markeredgewidth=0.4, markersize=6, label=d)
+                      markeredgecolor="white", markeredgewidth=0.5, markersize=11, label=d)
                for d in present]
-    fig.legend(handles=handles, loc="lower center", ncol=min(len(present), 9),
-               frameon=False, fontsize=8, title="Diagnosis", title_fontsize=8.5,
-               bbox_to_anchor=(0.5, -0.04), handletextpad=0.4, columnspacing=1.1,
-               labelspacing=0.35)
-    fig.tight_layout(w_pad=2.5, rect=[0, 0.06, 1, 1])
+    leg = ax_leg.legend(handles=handles, loc="center", ncol=1, frameon=False,
+                        fontsize=13, title="Diagnosis", title_fontsize=14,
+                        labelspacing=0.8, handletextpad=0.6, borderaxespad=0.0)
+    leg._legend_box.align = "left"
+    fig.tight_layout(w_pad=2.5, h_pad=2.5)
     for ext in ("png", "pdf"):
         fig.savefig(os.path.join(FIG_DIR, f"supplementary_fig4_activity_stability.{ext}"),
                     dpi=200, bbox_inches="tight")
