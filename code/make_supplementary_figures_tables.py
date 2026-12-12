@@ -88,6 +88,9 @@ COLORS = {"NMD": "#d1495b", "CTL": "#64748b"}
 # OOF (validation) vs held-out test colours, matching the main figures.
 VALID_COLOR = "#4f6fa8"
 TEST_COLOR  = "#2aa876"
+# Fill for correct (diagonal) confusion-matrix cells. A neutral dark slate,
+# not the NMD red (which reads as "bad") and not otherwise used in the figures.
+CONFUSION_CORRECT = "#334155"
 
 # Diagnosis palette for Supp Fig 4 — identical to Figures 3-5 (make_figures_tables.py).
 DIAG_ORDER = ["CTL", "DM", "FSHD", "CMT", "DMD", "scDMD", "SMA", "BMD",
@@ -281,12 +284,12 @@ def make_supp_fig2_confusion():
     for ax, (name, y, p, ids), lab in zip(axes, data, ["a", "b", "c"]):
         m = _op_metrics(y, p)
         # diagonal (correct) cells filled a single uniform red; off-diagonal (errors) light grey
-        cells = {(0, 0): ("TN", COLORS["NMD"]), (0, 1): ("FP", None),
-                 (1, 0): ("FN", None),          (1, 1): ("TP", COLORS["NMD"])}
+        cells = {(0, 0): ("TN", CONFUSION_CORRECT), (0, 1): ("FP", None),
+                 (1, 0): ("FN", None),              (1, 1): ("TP", CONFUSION_CORRECT)}
         for (i, j), (key, color) in cells.items():
             v = m[key]
             if color:
-                fc = color; alpha = 0.82; tcol = "white"
+                fc = color; alpha = 1.0; tcol = "white"
             else:
                 fc = "0.90"; alpha = 1.0; tcol = "0.45"
             ax.add_patch(Rectangle((j, 1 - i), 1, 1, facecolor=fc, alpha=alpha,
@@ -311,7 +314,11 @@ def make_supp_fig2_confusion():
         ax.set_xticks([]); ax.set_yticks([])
         for s in ax.spines.values():
             s.set_visible(False)
-        ax.set_title(name, fontsize=12, color="0.2", pad=14)
+        # centre the title over the matrix (data x=1.0), matching the "Predicted"
+        # header, rather than over the wider axes box (which holds the right-side
+        # Sensitivity/Specificity labels and so shifts the box centre rightward).
+        _title_x = (1.0 - ax.get_xlim()[0]) / (ax.get_xlim()[1] - ax.get_xlim()[0])
+        ax.set_title(name, fontsize=12, color="0.2", pad=14, x=_title_x)
         _panel_label(ax, lab, x=0.0, y=1.02)
         # caption numbers
         n = len(y); npos = int((y == 1).sum()); nneg = int((y == 0).sum())
