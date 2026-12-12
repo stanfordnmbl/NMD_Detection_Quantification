@@ -91,6 +91,9 @@ def fmt_label(s):
     import re
     s = " ".join(str(s).split())                   # collapse double spaces
     s = s.replace("5xSTS", r"5$\times$STS")
+    # portable math for unicode symbols (×, ρ, Δ, ±), matching fmt_text
+    s = (s.replace("×", r"$\times$").replace("ρ", r"$\rho$")
+          .replace("Δ", r"$\Delta$").replace("±", r"$\pm$").replace("–", "--"))
     s = re.sub(r"\(n=(\d+)\)", r"($n=\1$)", s)      # (n=NN) -> ($n=NN$)
     s = s.replace("10m ", r"10\,m ").replace("10 m ", r"10\,m ")
     return s
@@ -183,13 +186,18 @@ def table3_body():
     return "\n".join(lines)
 
 
-def comparison_body(csv_path):
-    """Supp. tables 1 & 2: Section | Measure | Transformer | SVM | MLP.
+def comparison_body(csv_path, row_header="Measure", section_header="Section"):
+    """Section | <row_header> | <one column per data column>. Data columns are
+    whatever the CSV carries after Section & Measure. Used for the model-comparison
+    tables (row_header 'Measure') and the per-activity tables (row_header 'Activity').
     Returns the bare tabular (no caption, no notes)."""
-    df = pd.read_csv(csv_path)
+    df = pd.read_csv(csv_path, dtype=str)   # keep cells verbatim (no float coercion)
+    row_col  = df.columns[1]                # the row-entity column (Measure/Setting/...)
+    models   = [c for c in df.columns if c not in ("Section", row_col)]
     sections = list(dict.fromkeys(df["Section"]))     # preserve order
-    lines = [r"\begin{tabular}{llccc}", r"\toprule",
-             r"Section & Measure & Transformer & SVM & MLP \\", r"\midrule"]
+    colspec  = "ll" + "c" * len(models)
+    header   = " & ".join([section_header, row_header] + [fmt_text(m) for m in models]) + r" \\"
+    lines = [rf"\begin{{tabular}}{{{colspec}}}", r"\toprule", header, r"\midrule"]
     for si, sec in enumerate(sections):
         block = df[df["Section"] == sec]
         n = len(block)
@@ -199,9 +207,8 @@ def comparison_body(csv_path):
         sec_tex = sec_tex.replace(r"\\[", r"\\{}[")
         for ri, (_, r) in enumerate(block.iterrows()):
             first = rf"\multirow{{{n}}}{{*}}{{{sec_tex}}}" if ri == 0 else ""
-            lines.append(f"{first} & {fmt_label(r['Measure'])} & "
-                         f"{fmt_value(r['Transformer'])} & "
-                         f"{fmt_value(r['SVM'])} & {fmt_value(r['MLP'])} \\\\")
+            vals  = " & ".join(fmt_value(r[m]) for m in models)
+            lines.append(f"{first} & {fmt_label(r[row_col])} & {vals} \\\\")
         if si < len(sections) - 1:
             lines.append(r"\midrule")
     lines += [r"\bottomrule", r"\end{tabular}"]
@@ -327,8 +334,25 @@ def render_supp_tables(supp_tables_dir):
         print(f"  [skip latex] missing supp-table CSVs: {missing}")
         return
     bodies = {
-        "supp_table1_classification": ("tab:supp-classification", comparison_body(SUPP1_CSV)),
-        "supp_table2_convergent":     ("tab:supp-convergent",     comparison_body(SUPP2_CSV)),
+        "supp_table1_classification": ("tab:supp-classification", comparison_body(SUPP1_CSV, section_header="")),
+        "supp_table2_convergent":     ("tab:supp-convergent",     comparison_body(SUPP2_CSV, section_header="")),
         "supp_table3_kinematic":      ("tab:supp-kinematic",      table3_body()),
     }
+    # Supp. Tables 4 & 5 — per-activity (columns = activities); rendered if present.
+    supp4 = os.path.join(supp_tables_dir, "supplementary_table4_activity_classification.csv")
+    supp5 = os.path.join(supp_tables_dir, "supplementary_table5_activity_convergent_validity.csv")
+    if os.path.isfile(supp4):
+        bodies["supp_table4_activity_classification"] = (
+            "tab:supp-activity-classification", comparison_body(supp4, row_header="Activity", section_header=""))
+    if os.path.isfile(supp5):
+        bodies["supp_table5_activity_convergent"] = (
+            "tab:supp-activity-convergent", comparison_body(supp5, row_header="Activity", section_header=""))
+    supp6 = os.path.join(supp_tables_dir, "supplementary_table6_disease_only_convergent.csv")
+    if os.path.isfile(supp6):
+        bodies["supp_table6_disease_only"] = (
+            "tab:supp-disease-only", comparison_body(supp6, section_header=""))
+    supp7 = os.path.join(supp_tables_dir, "supplementary_table7_site_generalization.csv")
+    if os.path.isfile(supp7):
+        bodies["supp_table7_site_generalization"] = (
+            "tab:supp-site", comparison_body(supp7, row_header="Metric", section_header=""))
     _render(bodies, os.path.join(supp_tables_dir, "latex_tables"), "supp_tables_latex.tex")

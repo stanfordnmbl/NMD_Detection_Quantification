@@ -39,7 +39,7 @@ from dataset import (VisitDataset, collate_visits, build_task_vocab,
                      fit_normalizer, fit_normalizer_per_task,
                      filter_and_clean_tasks, build_participant_dict,
                      flatten_visits_for_model, load_release_samples)
-from transformer_model import VisitTransformer
+from transformer_model import VisitTransformer, VisitTransformerPE
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -75,6 +75,12 @@ LR           = 1e-3
 WEIGHT_DECAY = 1e-4
 MAX_EPOCHS   = 20
 PATIENCE     = 5
+
+# Transformer variant: "base" = VisitTransformer (the paper model); "pe" =
+# VisitTransformerPE — the identical architecture with learned positional
+# encoding added to the pooled sequence. Set via --variant in __main__; "base"
+# preserves the original behaviour exactly.
+MODEL_VARIANT = "base"
 
 # Output paths — placeholders set per run by the two entry points (train's
 # __main__ and inference_models.py) to point at
@@ -126,10 +132,15 @@ def make_loader(samples, task_vocab, norm, shuffle=False):
 
 
 def create_model():
-    """Instantiate the (upper-extremity-aware) VisitTransformer."""
-    return VisitTransformer(
-        input_dim=33, d_model=64, n_heads=4, num_layers=3, dropout=0.3
-    )
+    """Instantiate the (upper-extremity-aware) VisitTransformer.
+
+    With MODEL_VARIANT == "pe", returns VisitTransformerPE instead: the same
+    architecture and hyperparameters, with learned positional encoding added to
+    the pooled sequence (positional encoding is the only difference)."""
+    kw = dict(input_dim=33, d_model=64, n_heads=4, num_layers=3, dropout=0.3)
+    if MODEL_VARIANT == "pe":
+        return VisitTransformerPE(**kw)
+    return VisitTransformer(**kw)
 
 
 def create_optimizer(model):
@@ -705,6 +716,50 @@ def get_folds(trainval):
     return list(GroupKFold(n_splits=K).split(np.zeros(len(groups)), groups=groups))
 
 
+def folds_from_val_ids(trainval, preds_dir):
+    """Reconstruct the exact (train_idx, val_idx) folds of a previous run from its
+    saved cv_fold{k}_val_ids.npz files, so a new variant trains on identical
+    folds. Each trainval visit is assigned to the fold whose saved validation set
+    contains its (subid, visit). Raises if the trainval pool does not match the
+    reference run (any unassigned visit, or a visit in two folds)."""
+    key = lambda s: (str(s["digbi_id"]).strip(), int(s["date"]))
+    idx_by_key = {}
+    for i, s in enumerate(trainval):
+        idx_by_key.setdefault(key(s), []).append(i)
+
+    n = len(trainval)
+    val_sets, assigned = [], {}
+    for k in range(1, K + 1):
+        p = os.path.join(preds_dir, f"cv_fold{k}_val_ids.npz")
+        if not os.path.exists(p):
+            raise SystemExit(f"folds_from_val_ids: missing {p}")
+        z = np.load(p, allow_pickle=True)
+        vkeys = set(zip([str(x).strip() for x in z["subid"]],
+                        [int(x) for x in z["visit"]]))
+        val_idx = sorted(i for vk in vkeys for i in idx_by_key.get(vk, []))
+        for i in val_idx:
+            if i in assigned:
+                raise SystemExit(f"folds_from_val_ids: visit {key(trainval[i])} "
+                                 f"appears in folds {assigned[i]} and {k}")
+            assigned[i] = k
+        val_sets.append(np.array(val_idx, dtype=int))
+
+    missing = [key(trainval[i]) for i in range(n) if i not in assigned]
+    if missing:
+        raise SystemExit(f"folds_from_val_ids: {len(missing)} trainval visits not "
+                         f"found in any saved fold val set of {preds_dir} "
+                         f"(e.g. {missing[:3]}); trainval pool does not match the "
+                         "reference run — check --dataset / --demographics.")
+    folds = []
+    for val_idx in val_sets:
+        vset = set(val_idx.tolist())
+        tr_idx = np.array([i for i in range(n) if i not in vset], dtype=int)
+        folds.append((tr_idx, val_idx))
+    print(f"Reconstructed {K} folds from {preds_dir} "
+          f"(val sizes {[len(v) for _, v in folds]})")
+    return folds
+
+
 # ── Featurization ─────────────────────────────────────────────────────────────
 def make_feat_loader(samples_list, task_vocab, norm):
     return DataLoader(VisitDataset(samples_list, task_vocab=task_vocab, normalize=norm),
@@ -857,14 +912,28 @@ if __name__ == "__main__":
                     help="participant-info CSV with columns subid, visit, diag, split, ...")
     ap.add_argument("--run-name", required=True, metavar="NAME",
                     help="run identifier; fold models go under runs/<run-name>/models/")
+    ap.add_argument("--variant", choices=["base", "pe"], default="base",
+                    help="transformer variant: 'base' (paper VisitTransformer, default) "
+                         "or 'pe' (VisitTransformerPE — same architecture + positional "
+                         "encoding; saved under cv_models_pe_transformer).")
+    ap.add_argument("--skip-baselines", action="store_true",
+                    help="train only the transformer variant; skip the SVM/MLP baselines.")
+    ap.add_argument("--reuse-folds-from", metavar="DIR", default=None,
+                    help="reconstruct the exact CV folds from a previous run's "
+                         "cv_preds dir (its cv_fold{k}_val_ids.npz), instead of "
+                         "recomputing GroupKFold — use to match an existing run's folds.")
     args = ap.parse_args()
+
+    MODEL_VARIANT = args.variant
 
     DS_ROOT  = os.path.expanduser(args.dataset)
     DEMO_CSV = os.path.expanduser(args.demographics)
     REPO       = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     RUN_DIR    = os.path.join(REPO, "runs", args.run_name)
-    MODEL_DIR  = os.path.join(RUN_DIR, "models", "cv_models_transformer")
-    PRED_DIR   = os.path.join(RUN_DIR, "models", "cv_preds_transformer")
+    _tf_tag    = "cv_models_pe_transformer" if MODEL_VARIANT == "pe" else "cv_models_transformer"
+    _pr_tag    = "cv_preds_pe_transformer"  if MODEL_VARIANT == "pe" else "cv_preds_transformer"
+    MODEL_DIR  = os.path.join(RUN_DIR, "models", _tf_tag)
+    PRED_DIR   = os.path.join(RUN_DIR, "models", _pr_tag)
     OUTPUT_DIR = os.path.join(RUN_DIR, "models")   # SVM/MLP dirs made inside run_baselines
     RUN_TAG    = args.run_name
 
@@ -889,13 +958,21 @@ if __name__ == "__main__":
           f"test={len(test)} visits "
           f"({len(set(s['digbi_id'] for s in test))} test participants)")
 
-    # One GroupKFold split (grouped by participant), shared by all models.
-    folds = get_folds(trainval)
+    # One GroupKFold split (grouped by participant), shared by all models — or,
+    # with --reuse-folds-from, the exact folds of a previous run.
+    if args.reuse_folds_from:
+        folds = folds_from_val_ids(trainval, os.path.expanduser(args.reuse_folds_from))
+    else:
+        folds = get_folds(trainval)
 
-    print("\n" + "=" * 66 + "\n  Transformer cross-validation\n" + "=" * 66)
+    _label = "VisitTransformerPE" if MODEL_VARIANT == "pe" else "VisitTransformer"
+    print("\n" + "=" * 66 + f"\n  {_label} cross-validation\n" + "=" * 66)
     run_cross_validation(trainval, folds)
-    print("\n" + "=" * 66 + "\n  SVM / MLP baselines (same folds)\n" + "=" * 66)
-    run_baselines(trainval, folds)
+    if args.skip_baselines:
+        print("\n(--skip-baselines) SVM / MLP baselines not trained.")
+    else:
+        print("\n" + "=" * 66 + "\n  SVM / MLP baselines (same folds)\n" + "=" * 66)
+        run_baselines(trainval, folds)
 
     print(f"\nTraining complete. Fold models written under runs/{args.run_name}/models/.")
     print(f"Build the figures and tables for this run (--run-name {args.run_name}) with:\n"
