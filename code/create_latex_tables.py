@@ -334,8 +334,8 @@ def render_supp_tables(supp_tables_dir):
         print(f"  [skip latex] missing supp-table CSVs: {missing}")
         return
     bodies = {
-        "supp_table1_classification": ("tab:supp-classification", comparison_body(SUPP1_CSV)),
-        "supp_table2_convergent":     ("tab:supp-convergent",     comparison_body(SUPP2_CSV)),
+        "supp_table1_classification": ("tab:supp-classification", comparison_body(SUPP1_CSV, section_header="")),
+        "supp_table2_convergent":     ("tab:supp-convergent",     comparison_body(SUPP2_CSV, section_header="")),
         "supp_table3_kinematic":      ("tab:supp-kinematic",      table3_body()),
     }
     # Supp. Tables 4 & 5 — per-activity (columns = activities); rendered if present.
