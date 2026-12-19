@@ -488,7 +488,7 @@ def _compute_activity_stability():
                                        "subset_size", "p_full", "p_sub", "dropped"])
 
 
-def make_supp_fig4_activity_stability():
+def make_supp_fig5_activity_stability():
     """Stability of the deployed ensemble's predictions across activity combinations,
     in three panels. (a) Leave-one-activity-out: for each visit, the prediction with
     one activity withheld vs. with all activities, coloured by diagnosis; the dashed
@@ -612,9 +612,9 @@ def make_supp_fig4_activity_stability():
     leg._legend_box.align = "left"
     fig.tight_layout(w_pad=2.5, h_pad=2.5)
     for ext in ("png", "pdf"):
-        fig.savefig(os.path.join(FIG_DIR, f"supplementary_fig4_activity_stability.{ext}"),
+        fig.savefig(os.path.join(FIG_DIR, f"supplementary_fig5_activity_stability.{ext}"),
                     dpi=200, bbox_inches="tight")
-    print("saved", os.path.join(FIG_DIR, "supplementary_fig4_activity_stability.png"))
+    print("saved", os.path.join(FIG_DIR, "supplementary_fig5_activity_stability.png"))
     print(f"  [Supp Fig 5] {len(df)} activity subsets across {n_vis} visits")
     for kk in (1, 2, 3):
         g = df[df.k == kk]
@@ -628,9 +628,9 @@ def make_supp_fig4_activity_stability():
 def _activity_scores_csv():
     """Path of the cached per-activity scores, alongside the transformer test CSV
     (…/activity_scores_transformer_<run>.csv). Shipped in the pretrained
-    precomputed/ dir so the per-activity figure builds under --skip-inference.
-    (This per-activity figure was removed from the supplement; its content is now
-    reported as Supplementary Tables 4 & 5. Kept here, unnumbered, for reference.)"""
+    precomputed/ dir so Supplementary Tables 4 & 5 build under --skip-inference.
+    (These per-activity scores back Supplementary Tables 4 & 5; the earlier
+    per-activity figure was dropped and its content now lives in those tables.)"""
     return RUNS["Transformer"].replace("test_severity_transformer",
                                        "activity_scores_transformer")
 
@@ -709,7 +709,7 @@ def generate_supp_figures():
     print("-- Supplementary Fig 3: probability calibration --")
     make_supp_fig3_calibration()
     print("-- Supplementary Fig 5: activity-combination stability --")
-    make_supp_fig4_activity_stability()
+    make_supp_fig5_activity_stability()
     # (Per-activity functional indicators are now Supplementary Tables 4 & 5.)
 
 
@@ -847,7 +847,11 @@ def load_all():
     for d in dfs.values():
         s = set(map(tuple, d[key].values))
         common = s if common is None else (common & s)
-    common = sorted(common)
+    # Order shared visits by the reference (Transformer) model's CSV order rather than
+    # sorting, so the bootstrap draws match the main-text Fig 2 computation (same visits,
+    # same order, same seed -> identical CIs). Falls back to the first model if needed.
+    ref_name = "Transformer" if "Transformer" in dfs else list(dfs)[0]
+    common = [k for k in map(tuple, dfs[ref_name][key].values) if k in common]
     print(f"Shared test visits across {len(dfs)} models: {len(common)}")
     aligned = {}
     order = pd.DataFrame(common, columns=key)
@@ -928,12 +932,19 @@ def compute_convergent(aligned, ids):
               rc, on=["subid", "visit"], how="left") for n in ACTIVE_MODELS}
     others = [m for m in ACTIVE_MODELS if m != "Transformer"]
 
+    # The four timed function tests use the SAME listwise-complete sample as the
+    # main-text Fig 5 (visits with all four tests present), so the transformer column
+    # matches Fig 5. ACTIVLIM keeps its own sample (matching Fig 4).
+    TFT_COLS = [c for c in ("tft_tug", "tft_5xsts", "tft_10mws", "tft_10mrs")
+                if c in sev["Transformer"].columns]
+    lw_mask = sev["Transformer"][TFT_COLS].notna().all(axis=1).to_numpy()
+
     secA, secB = [], []
     for col, label, flip in clinical:
         if col not in rc.columns:
             continue
         sgn = -1.0 if flip else 1.0
-        ok = sev["Transformer"][col].notna().to_numpy()
+        ok = lw_mask if col in TFT_COLS else sev["Transformer"][col].notna().to_numpy()
         n = int(ok.sum())
 
         rowA = []
@@ -1069,7 +1080,6 @@ def compute_task_convergent(cache):
     cols  = [l for _, l, _ in clin]
     merged = cache.merge(rc[["subid", "visit"] + [c for c, _, _ in clin]],
                          on=["subid", "visit"], how="left")
-    vis = merged.drop_duplicates(["subid", "visit"])
 
     def rho(frame, xcol, col):
         s = frame[[xcol, col]].dropna()
@@ -1079,7 +1089,21 @@ def compute_task_convergent(cache):
     def fmt(v):
         return f"{v:.2f}" if not np.isnan(v) else "—"
 
-    secA = [("All activities", [fmt(rho(vis, "p_full", col)) for col, _, _ in clin])]
+    # The all-activities reference row is the deployed severity-score correlations
+    # (natural sign), taken from the same samples as Supp. Table 2 and Fig 4-5 rather than
+    # recomputed on the activity cache, so it matches the headline numbers. ACTIVLIM uses
+    # its own sample and the four timed tests use the listwise-complete Fig 5 sample.
+    dep = pd.read_csv(RUNS["Transformer"])
+    dep["subid"] = dep["subid"].astype(str).str.strip(); dep["visit"] = dep["visit"].astype(int)
+    dep = dep.merge(rc[["subid", "visit"] + [c for c, _, _ in clin]],
+                    on=["subid", "visit"], how="left")
+    TFT = [c for c in ("tft_tug", "tft_5xsts", "tft_10mws", "tft_10mrs") if c in dep.columns]
+    lw  = dep[TFT].notna().all(axis=1).to_numpy() if TFT else np.ones(len(dep), bool)
+    def dep_rho(col):
+        ok = lw if col in TFT else dep[col].notna().to_numpy()
+        return rho(dep.loc[ok], "logit_severity_mean", col)
+
+    secA = [("All activities", [fmt(dep_rho(col)) for col, _, _ in clin])]
     for t in tasks:
         g = merged[merged.activity == t]
         secA.append((ACT_LABELS.get(t, t), [fmt(rho(g, "p_activity", col)) for col, _, _ in clin]))
@@ -1278,6 +1302,62 @@ def make_supp_table7_site():
     print("saved", out_path)
 
 
+def make_supp_table8_fold_metrics():
+    """Supplementary Table 8 — per-fold transformer detection performance. Two stacked
+    sections: the per-fold out-of-fold (OOF) validation metrics with their mean ± SD
+    across the five folds, then the held-out-test metrics per fold model with their
+    mean ± SD across the five fold models. AUROC/AUPRC/bACC only (bACC at THR).
+    Sensitivity/specificity live in the confusion-matrix figure (Supp. Fig. 2) and the
+    95% CIs in Figure 2, so neither is repeated here. Built here (not in
+    make_figures_tables.py) so the whole supplement comes from one script. Reads the
+    pooled OOF CSV grouped by fold and the per-fold test columns (prob_disease_f<k>),
+    both shipped in precomputed/, so it also runs under --skip-inference."""
+    tbl_metrics = ["AUROC", "AUPRC", "bACC"]
+
+    def _fold_metrics(y, p):
+        y = np.asarray(y).astype(int); p = np.asarray(p).astype(float)
+        multi = len(np.unique(y)) > 1
+        return {"AUROC": roc_auc_score(y, p) if multi else np.nan,
+                "AUPRC": average_precision_score(y, p) if multi else np.nan,
+                "bACC":  balanced_accuracy_score(y, (p >= THR).astype(int))}
+
+    # OOF: per-fold validation predictions from the pooled OOF CSV (fold column).
+    oof = _load_oof_transformer()
+    if oof is None:
+        print("  [skip] Supp. Table 8: OOF CSV not found")
+        return
+    y_oof, p_oof, fold_oof, _ = oof
+    val_df = pd.DataFrame([{"fold": int(f),
+                            **_fold_metrics(y_oof[fold_oof == f], p_oof[fold_oof == f])}
+                           for f in sorted(np.unique(fold_oof))])
+
+    # Held-out test: per-fold model predictions (prob_disease_f<k>) in the test CSV.
+    d = pd.read_csv(RUNS["Transformer"])
+    y_test    = d["true_label"].astype(int).to_numpy()
+    fold_cols = sorted((c for c in d.columns if c.startswith("prob_disease_f")),
+                       key=lambda c: int(c.split("_f")[-1]))
+    test_df = pd.DataFrame([{"fold": int(c.split("_f")[-1]),
+                             **_fold_metrics(y_test, d[c].astype(float).to_numpy())}
+                            for c in fold_cols])
+
+    rows = []
+    for _, r in val_df.sort_values("fold").iterrows():
+        rows.append({"Split": f"OOF fold {int(r['fold'])}",
+                     **{m: f"{r[m]:.2f}" for m in tbl_metrics}})
+    rows.append({"Split": "OOF mean ± SD",
+                 **{m: f"{val_df[m].mean():.2f} ± {val_df[m].std():.2f}" for m in tbl_metrics}})
+    for _, r in test_df.sort_values("fold").iterrows():
+        rows.append({"Split": f"Held-out test fold {int(r['fold'])}",
+                     **{m: f"{r[m]:.2f}" for m in tbl_metrics}})
+    rows.append({"Split": "Held-out test mean ± SD",
+                 **{m: f"{test_df[m].mean():.2f} ± {test_df[m].std():.2f}" for m in tbl_metrics}})
+
+    out = pd.DataFrame(rows)[["Split"] + tbl_metrics]
+    out_path = os.path.join(OUTDIR, "supp_table8_per_fold_detection.csv")
+    out.to_csv(out_path, index=False)
+    print("saved", out_path)
+
+
 def generate_supp_tables():
     aligned, y, ids, order = load_all()
 
@@ -1318,6 +1398,9 @@ def generate_supp_tables():
 
     # Supp. Table 7 — performance by recruitment setting (needs the locations CSV).
     make_supp_table7_site()
+
+    print("\nSupp. Table 8 — per-fold transformer detection performance")
+    make_supp_table8_fold_metrics()
 
 
 
@@ -1426,13 +1509,15 @@ if __name__ == "__main__":
     # Render the supplementary tables to LaTeX/PDF/PNG automatically (no separate step).
     import create_latex_tables as clt
     clt.render_supp_tables(OUTDIR)
+    clt.render_fold_metrics(OUTDIR)   # Supplementary Table 8
 
     # View the supplementary figure + rendered supp-table images one at a time:
     # each opens in a window and closing it advances to the next.
     to_view  = [os.path.join(FIG_DIR, f"supplementary_fig{n}.png") for n in
-                ("1_distributions", "2_confusion", "3_calibration", "4_activity_stability")]
+                ("1_distributions", "2_confusion", "3_calibration", "5_activity_stability")]
     to_view += [os.path.join(OUTDIR, "latex_tables", f"{n}.png") for n in
                 ("supp_table1_classification", "supp_table2_convergent", "supp_table3_kinematic",
                  "supp_table4_activity_classification", "supp_table5_activity_convergent",
-                 "supp_table6_disease_only", "supp_table7_site_generalization")]
+                 "supp_table6_disease_only", "supp_table7_site_generalization",
+                 "supp_table8_per_fold_detection")]
     view_sequentially([p for p in to_view if os.path.isfile(p)])
