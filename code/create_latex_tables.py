@@ -95,7 +95,7 @@ def fmt_label(s):
     s = (s.replace("×", r"$\times$").replace("ρ", r"$\rho$")
           .replace("Δ", r"$\Delta$").replace("±", r"$\pm$").replace("–", "--"))
     s = re.sub(r"\(n=(\d+)\)", r"($n=\1$)", s)      # (n=NN) -> ($n=NN$)
-    s = s.replace("10m ", r"10\,m ").replace("10 m ", r"10\,m ")
+    s = s.replace("10 m ", "10m ")   # keep "10m" tight (no thin space)
     return s
 
 
@@ -216,31 +216,36 @@ def comparison_body(csv_path, row_header="Measure", section_header="Section"):
 
 
 def foldmetrics_body(csv_path):
-    """Supplementary per-fold table: Split + one column per metric. A rule is
-    drawn before the summary rows (mean ± SD, held-out-test ensemble)."""
+    """Supplementary per-fold table: Split + one column per metric. Two stacked
+    sections (OOF, then held-out test). A rule is drawn before each section's
+    mean ± SD summary row and at the transition into the held-out-test section."""
     df = pd.read_csv(csv_path)
     cols = list(df.columns)                          # Split, then metric columns
     align = "l" + "c" * (len(cols) - 1)
-    header = " & ".join(rf"\textbf{{{fmt_text(c)}}}" for c in cols) + r" \\"
+    header = " & ".join(("" if i == 0 else rf"\textbf{{{fmt_text(c)}}}")
+                         for i, c in enumerate(cols)) + r" \\"
     lines = [rf"\begin{{tabular}}{{{align}}}", r"\toprule", header, r"\midrule"]
+    prev_test = False
     for _, r in df.iterrows():
         split = str(r["Split"])
-        if split.startswith("OOF mean") or split.startswith("Held-out"):
+        is_test = split.startswith("Held-out")
+        if split.endswith("mean ± SD") or (is_test and not prev_test):
             lines.append(r"\midrule")
         lines.append(" & ".join(fmt_text(r[c]) for c in cols) + r" \\")
+        prev_test = is_test
     lines += [r"\bottomrule", r"\end{tabular}"]
     return "\n".join(lines)
 
 
 def render_fold_metrics(supp_tables_dir):
     """Render the per-fold metrics supplementary table (if its CSV is present)."""
-    csv = os.path.join(supp_tables_dir, "supplementary_table_fold_metrics.csv")
+    csv = os.path.join(supp_tables_dir, "supp_table8_per_fold_detection.csv")
     if not os.path.isfile(csv):
         print(f"  [skip latex] missing fold-metrics CSV: {csv}")
         return
-    bodies = {"supp_table_fold_metrics": ("tab:supp-foldmetrics", foldmetrics_body(csv))}
+    bodies = {"supp_table8_per_fold_detection": ("tab:supp-foldmetrics", foldmetrics_body(csv))}
     _render(bodies, os.path.join(supp_tables_dir, "latex_tables"),
-            "supp_foldmetrics_latex.tex")
+            "supp_table8_per_fold_detection_latex.tex")
 
 
 def _wrap_section(sec):

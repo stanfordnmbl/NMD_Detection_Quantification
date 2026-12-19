@@ -69,16 +69,16 @@ def view_sequentially(paths):
 # Paths are set from the CLI in __main__.
 DEMO = None    # participant-info CSV (subid, visit, diag, ...)
 FIG_DIR = None  # runs/<run-name>/results/supp_figures
-DS_ROOT = None    # dataset root (Supp Fig 4 inference); None under --skip-inference
-MODEL_DIR = None  # runs/<run-name>/models/cv_models_transformer (Supp Fig 4)
+DS_ROOT = None    # dataset root (Supp Fig 5 inference); None under --skip-inference
+MODEL_DIR = None  # runs/<run-name>/models/cv_models_transformer (Supp Fig 5)
 
 # Same nine measures as Table 2, in the same order.
 MEAS = [
     ("age",         "Age (years)"),
     ("height",      "Height (m)"),
     ("weight",      "Weight (kg)"),
-    ("tft_10mwrt",  "10 m run time (s)"),
-    ("tft_10mwt",   "10 m walk time (s)"),
+    ("tft_10mwrt",  "10m run time (s)"),
+    ("tft_10mwt",   "10m walk time (s)"),
     ("tft_tug",     "TUG time (s)"),
     ("tft_5xsts",   "5xSTS time (s)"),
     ("brooke",      "Brooke score"),
@@ -92,16 +92,16 @@ TEST_COLOR  = "#2aa876"
 # not the NMD red (which reads as "bad") and not otherwise used in the figures.
 CONFUSION_CORRECT = "#334155"
 
-# Diagnosis palette for Supp Fig 4 — identical to Figures 3-5 (make_figures_tables.py).
+# Diagnosis palette for Supp Fig 5 — identical to Figures 3-5 (make_figures_tables.py).
 DIAG_ORDER = ["CTL", "DM", "FSHD", "CMT", "DMD", "scDMD", "SMA", "BMD",
               "CM", "GNE", "LGMD", "SBMA", "ALS"]
 DIAG_PALETTE = {"CTL": "#64748b", "DM": "#3391ff", "FSHD": "#19cc9b",
     "CMT": "#ffb400", "DMD": "#f547d5", "SMA": "#7247b8",
     "BMD": "#ff746C", "CM": "#85b4b7", "GNE": "#cc8770", "ALS": "#808000",
     "scDMD": "#e377c2", "LGMD": "#2ca02c", "SBMA": "#8c564b"}
-ACT_LABELS = {"10mwrt": "10 m run", "10mwt": "10 m walk", "arm_rom": "Arm ROM",
+ACT_LABELS = {"10mwrt": "10m run", "10mwt": "10m walk", "arm_rom": "Arm ROM",
     "brooke": "Brooke", "curls": "Curls", "jump": "Jump", "toe_stand": "Toe stand",
-    "tug_line": "TUG line", "tug_cone": "TUG cone", "5xsts": "5×sit-to-stand"}
+    "tug_line": "TUG line", "tug_cone": "TUG", "5xsts": "5xSTS"}
 
 
 # ── Supp. Fig 1 — measure distribution histograms ─────────────────────────────
@@ -178,6 +178,27 @@ def _op_metrics(y, p, thr=None):
                 bacc=0.5 * (sd(tp, tp + fn) + sd(tn, tn + fp)))
 
 
+# Two-stage (hierarchical) cluster bootstrap. Stage 1 draws participants with
+# replacement; stage 2 resamples each drawn participant's visits with
+# replacement to that participant's own visit count, adding the within-
+# participant (visit-to-visit) variance component. A 1-visit participant
+# resamples to itself and contributes no within-participant variance. Set to
+# False for the older one-stage scheme (participants drawn, visits kept intact).
+WITHIN_PARTICIPANT_RESAMPLE = True
+
+
+def _cluster_boot_indices(uniq, where, rng):
+    """One bootstrap index set under the (two-stage) participant cluster scheme.
+    `where` maps each participant id to the array of its visit row indices."""
+    pick = rng.choice(uniq, size=uniq.size, replace=True)
+    if not WITHIN_PARTICIPANT_RESAMPLE:
+        return np.concatenate([where[u] for u in pick])
+    parts = [where[u] if where[u].size == 1
+             else rng.choice(where[u], size=where[u].size, replace=True)
+             for u in pick]
+    return np.concatenate(parts)
+
+
 def _cluster_boot_ci(y, p, ids, keys, thr=None, n_boot=5000, seed=17):
     """Participant-clustered 95% bootstrap CIs for the _op_metrics in `keys`
     (printed for the caption; the figure itself shows point estimates)."""
@@ -186,8 +207,7 @@ def _cluster_boot_ci(y, p, ids, keys, thr=None, n_boot=5000, seed=17):
     where = {u: np.flatnonzero(ids == u) for u in uniq}
     rng = np.random.default_rng(seed); acc = {k: [] for k in keys}
     for _ in range(n_boot):
-        pick = rng.choice(uniq, size=uniq.size, replace=True)
-        idx = np.concatenate([where[u] for u in pick]); m = _op_metrics(y[idx], p[idx], thr)
+        idx = _cluster_boot_indices(uniq, where, rng); m = _op_metrics(y[idx], p[idx], thr)
         for k in keys:
             if np.isfinite(m[k]): acc[k].append(m[k])
     return {k: (float(np.percentile(v, 2.5)), float(np.percentile(v, 97.5)))
@@ -394,7 +414,7 @@ def make_supp_fig3_calibration():
 def _activity_stability_csv():
     """Path of the cached leave-one-activity-out predictions, placed alongside the
     transformer test CSV (…/activity_stability_transformer_<run>.csv). Shipped in
-    the pretrained precomputed/ dir so Supp Fig 4 builds under --skip-inference."""
+    the pretrained precomputed/ dir so Supp Fig 5 builds under --skip-inference."""
     return RUNS["Transformer"].replace("test_severity_transformer",
                                        "activity_stability_transformer")
 
@@ -492,18 +512,18 @@ def make_supp_fig4_activity_stability():
         tmp = pd.read_csv(stab, keep_default_na=False)
         tmp["subid"] = tmp["subid"].astype(str)
         if {"p_sub", "dropped"}.issubset(tmp.columns):
-            df = tmp; print(f"  Supp Fig 4: loaded cached predictions ({os.path.basename(stab)})")
+            df = tmp; print(f"  Supp Fig 5: loaded cached predictions ({os.path.basename(stab)})")
         else:
-            print(f"  Supp Fig 4: cached CSV has an older schema; recomputing")
+            print(f"  Supp Fig 5: cached CSV has an older schema; recomputing")
     if df is None:
         if DS_ROOT and MODEL_DIR and os.path.isdir(MODEL_DIR):
             df = _compute_activity_stability()
             try:
-                df.to_csv(stab, index=False); print(f"  Supp Fig 4: cached predictions -> {stab}")
+                df.to_csv(stab, index=False); print(f"  Supp Fig 5: cached predictions -> {stab}")
             except Exception as e:
-                print(f"  [warn] Supp Fig 4: could not cache predictions: {e}")
+                print(f"  [warn] Supp Fig 5: could not cache predictions: {e}")
         else:
-            print(f"  [skip] Supp Fig 4: no usable cached {os.path.basename(stab)}, and no "
+            print(f"  [skip] Supp Fig 5: no usable cached {os.path.basename(stab)}, and no "
                   f"--dataset / fold models available to compute it")
             return
 
@@ -595,12 +615,12 @@ def make_supp_fig4_activity_stability():
         fig.savefig(os.path.join(FIG_DIR, f"supplementary_fig4_activity_stability.{ext}"),
                     dpi=200, bbox_inches="tight")
     print("saved", os.path.join(FIG_DIR, "supplementary_fig4_activity_stability.png"))
-    print(f"  [Supp Fig 4] {len(df)} activity subsets across {n_vis} visits")
+    print(f"  [Supp Fig 5] {len(df)} activity subsets across {n_vis} visits")
     for kk in (1, 2, 3):
         g = df[df.k == kk]
         if len(g):
             r = np.corrcoef(g.p_full, g.p_sub)[0, 1]
-            print(f"  [Supp Fig 4] withhold {kk}: agreement={100*(1-g.flip.mean()):.1f}%  "
+            print(f"  [Supp Fig 5] withhold {kk}: agreement={100*(1-g.flip.mean()):.1f}%  "
                   f"median|dp|={g.absdp.median():.3f}  r(full,subset)={r:.3f}  (n={len(g)})")
     plt.close(fig)
 
@@ -608,7 +628,9 @@ def make_supp_fig4_activity_stability():
 def _activity_scores_csv():
     """Path of the cached per-activity scores, alongside the transformer test CSV
     (…/activity_scores_transformer_<run>.csv). Shipped in the pretrained
-    precomputed/ dir so Supp Fig 5 builds under --skip-inference."""
+    precomputed/ dir so the per-activity figure builds under --skip-inference.
+    (This per-activity figure was removed from the supplement; its content is now
+    reported as Supplementary Tables 4 & 5. Kept here, unnumbered, for reference.)"""
     return RUNS["Transformer"].replace("test_severity_transformer",
                                        "activity_scores_transformer")
 
@@ -686,7 +708,7 @@ def generate_supp_figures():
     make_supp_fig2_confusion()
     print("-- Supplementary Fig 3: probability calibration --")
     make_supp_fig3_calibration()
-    print("-- Supplementary Fig 4: activity-combination stability --")
+    print("-- Supplementary Fig 5: activity-combination stability --")
     make_supp_fig4_activity_stability()
     # (Per-activity functional indicators are now Supplementary Tables 4 & 5.)
 
@@ -720,13 +742,30 @@ RUNS = {}          # {"Transformer": csv, "SVM": csv, "MLP": csv}
 REDCAP_CSV = None  # participant-info CSV (clinical measures, keyed subid/visit)
 
 # Clinical measures for the severity-score comparison: (column, label, flip).
+# The 10 m walk/run are expressed as SPEED (m/s = 10 / time), matching the main-text
+# figures (speed = 10 / timed-test seconds; higher speed = better function). Speed is
+# a strictly decreasing transform of time, so the natural-sign Spearman ρ is exactly
+# the negation of the time-based ρ. flip=True aligns a measure so that higher ->
+# worse function (ACTIVLIM and the speeds), used only by the sign-aligned Table 2;
+# the natural-sign tables (5-7) ignore flip and report the raw (signed) ρ.
 CLINICAL = [
-    ("activ_logit",  "ACTIVLIM",      True),
-    ("tft_tug",      "TUG-cone",      False),
-    ("tft_5xsts",    "5xSTS",         False),
-    ("tft_10mwt",    "10m walk time", False),
-    ("tft_10mwrt",   "10m run time",  False),
+    ("activ_logit",  "ACTIVLIM",       True),
+    ("tft_tug",      "TUG time (s)",   False),
+    ("tft_5xsts",    "5xSTS time (s)", False),
+    ("tft_10mws",    "10m walk speed (m/s)", True),
+    ("tft_10mrs",    "10m run speed (m/s)",  True),
 ]
+
+
+def _add_speed_cols(rc):
+    """Add 10 m walk/run SPEED columns (m/s = 10 / time) to a participant-info frame,
+    so the clinical measures can be expressed as speed (as in the main-text figures)
+    rather than time. Non-positive/NaN times yield NaN speed."""
+    for tcol, scol in (("tft_10mwt", "tft_10mws"), ("tft_10mwrt", "tft_10mrs")):
+        if tcol in rc.columns:
+            t = pd.to_numeric(rc[tcol], errors="coerce")
+            rc[scol] = np.where(t > 0, 10.0 / t, np.nan)
+    return rc
 
 K       = 5
 N_BOOT  = 5000
@@ -772,8 +811,7 @@ def clustered_paired_boot(fn, ids, n_boot=N_BOOT, seed=SEED, cluster=None):
         uniq  = np.unique(ids)
         where = {u: np.flatnonzero(ids == u) for u in uniq}
         for _ in range(n_boot):
-            pick = rng.choice(uniq, size=uniq.size, replace=True)
-            idx  = np.concatenate([where[u] for u in pick])
+            idx = _cluster_boot_indices(uniq, where, rng)
             d = fn(idx)
             if d is not None and np.isfinite(d):
                 draws.append(d)
@@ -883,6 +921,7 @@ def compute_convergent(aligned, ids):
     rc = pd.read_csv(REDCAP_CSV)
     rc["subid"] = rc["subid"].astype(str).str.strip()
     rc["visit"] = rc["visit"].astype(int)
+    _add_speed_cols(rc)
     clinical = CLINICAL
 
     sev = {n: aligned[n][["subid", "visit", "logit_severity_mean"]].merge(
@@ -1024,6 +1063,7 @@ def compute_task_convergent(cache):
     Per-activity correlations use the visits in which that activity was performed."""
     rc = pd.read_csv(REDCAP_CSV)
     rc["subid"] = rc["subid"].astype(str).str.strip(); rc["visit"] = rc["visit"].astype(int)
+    _add_speed_cols(rc)
     clin  = [(c, l, fl) for c, l, fl in CLINICAL if c in rc.columns]
     tasks = _task_order(cache)
     cols  = [l for _, l, _ in clin]
@@ -1057,6 +1097,7 @@ def compute_disease_only_convergent():
     d["subid"] = d["subid"].astype(str).str.strip(); d["visit"] = d["visit"].astype(int)
     rc = pd.read_csv(REDCAP_CSV)
     rc["subid"] = rc["subid"].astype(str).str.strip(); rc["visit"] = rc["visit"].astype(int)
+    _add_speed_cols(rc)
     m   = d.merge(rc, on=["subid", "visit"], how="left")
     dis = m[m["diag"].astype(str).str.upper().str.strip() != "CTL"]
     clin = [(c, l, fl) for c, l, fl in CLINICAL if c in rc.columns]
@@ -1174,9 +1215,9 @@ def make_supp_table7_site():
     ORDER = [("university_campus", "University campus"),
              ("conference_event",  "Conference"),
              ("clinic_visit",      "Clinic")]
-    CLIN  = [("activ_logit", "ρ ACTIVLIM"), ("tft_tug", "ρ TUG-cone"),
-             ("tft_5xsts", "ρ 5×STS"), ("tft_10mwt", "ρ 10 m walk time"),
-             ("tft_10mwrt", "ρ 10 m run time")]
+    CLIN  = [("activ_logit", "ρ ACTIVLIM"), ("tft_tug", "ρ TUG time (s)"),
+             ("tft_5xsts", "ρ 5xSTS time (s)"), ("tft_10mws", "ρ 10m walk speed (m/s)"),
+             ("tft_10mrs", "ρ 10m run speed (m/s)")]
     MIN_RHO_N = 10
 
     # deployed transformer predictions: held-out test + OOF validation, by split
@@ -1197,6 +1238,7 @@ def make_supp_table7_site():
     m = allp.merge(locv, on=["subid", "visit"], how="left")
     demo = pd.read_csv(REDCAP_CSV); demo["subid"] = demo["subid"].astype(str).str.strip()
     demo["visit"] = demo["visit"].astype(int)
+    _add_speed_cols(demo)
     clin_cols = [c for c, _ in CLIN]
     m = m.merge(demo[["subid", "visit"] + clin_cols], on=["subid", "visit"], how="left").dropna(subset=["loc"])
     print(f"\nSupp. Table 7 — performance by recruitment setting "
@@ -1350,7 +1392,7 @@ if __name__ == "__main__":
     DEMO    = os.path.expanduser(args.demographics)
     FIG_DIR = os.path.join(RUN_DIR, "results", "supp_figures")
     OUTDIR  = os.path.join(RUN_DIR, "results", "supp_tables")
-    # Supp Fig 4 (activity-combination stability) runs the deployed fold models on
+    # Supp Fig 5 (activity-combination stability) runs the deployed fold models on
     # the dataset, so it needs --dataset and the trained transformer checkpoints.
     DS_ROOT   = os.path.expanduser(args.dataset) if args.dataset else None
     MODEL_DIR = os.path.join(RUN_DIR, "models", "cv_models_transformer")

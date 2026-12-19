@@ -128,7 +128,27 @@ rng = np.random.default_rng(0)
  
  
 # ── Helpers ────────────────────────────────────────────────────────────────────
- 
+
+# Two-stage (hierarchical) cluster bootstrap. Stage 1 draws participants with
+# replacement; stage 2 resamples each drawn participant's visits with
+# replacement to that participant's own visit count, adding the within-
+# participant (visit-to-visit) variance component. A 1-visit participant
+# resamples to itself and adds no within-participant variance. Set False for the
+# older one-stage scheme (participants drawn, visits kept intact).
+WITHIN_PARTICIPANT_RESAMPLE = True
+
+
+def _cluster_boot_idx(uniq, where, rng):
+    """One bootstrap index set under the (two-stage) participant cluster scheme.
+    `where` maps each participant id to the array of its row indices."""
+    pick = rng.choice(uniq, size=uniq.size, replace=True)
+    if not WITHIN_PARTICIPANT_RESAMPLE:
+        return np.concatenate([where[u] for u in pick])
+    return np.concatenate([where[u] if where[u].size == 1
+                           else rng.choice(where[u], size=where[u].size, replace=True)
+                           for u in pick])
+
+
 def prob_to_logit(p):
     p = np.clip(p, 1e-6, 1 - 1e-6)
     return np.log(p / (1 - p))
@@ -170,8 +190,7 @@ def bootstrap_ci_delta(x, y, ids_x=None, ids_y=None, n_boot=5000, seed=7, alpha=
             return brng.choice(arr, size=arr.size, replace=True)
         ids = np.asarray(ids); uniq = np.unique(ids)
         where = {u: np.where(ids == u)[0] for u in uniq}
-        pick = brng.choice(uniq, size=uniq.size, replace=True)
-        return arr[np.concatenate([where[u] for u in pick])]
+        return arr[_cluster_boot_idx(uniq, where, brng)]
 
     deltas = np.array([
         cliffs_delta(_resample(x, ids_x), _resample(y, ids_y))
@@ -196,7 +215,7 @@ def _clustered_regband(ax, x, y, ids, line_kws, band_color, band_alpha,
     rng = np.random.default_rng(seed)
     fits = []
     for _ in range(n_boot):
-        idx = np.concatenate([where[u] for u in rng.choice(uniq, size=uniq.size, replace=True)])
+        idx = _cluster_boot_idx(uniq, where, rng)
         if np.unique(x[idx]).size < 2:
             continue
         b, a = np.polyfit(x[idx], y[idx], 1)
@@ -479,8 +498,7 @@ def _metric_ci(y, p, thr, ids=None, n_boot=5000, seed=0):
     boots = {m: [] for m in METRICS}
     for _ in range(n_boot):
         if ids is not None:
-            samp = rng.choice(uid, len(uid), replace=True)
-            idx  = np.concatenate([idx_by[u] for u in samp])
+            idx = _cluster_boot_idx(uid, idx_by, rng)
         else:
             idx  = rng.integers(0, len(y), len(y))
         yy, pp = y[idx], p[idx]
@@ -493,22 +511,28 @@ def _metric_ci(y, p, thr, ids=None, n_boot=5000, seed=0):
                 float(np.percentile(boots[m], 97.5))) for m in METRICS}
 
 
-def save_fold_metrics_table(val_df, y_true, p_test_ens, thr_star, out_dir, ids_test=None):
-    """Supplementary table: per-fold out-of-fold (OOF) validation metrics, their
-    mean +/- SD across folds (fold-to-fold stability), and the held-out-test
-    ensemble with 95% bootstrap CI. One column per metric."""
+def save_fold_metrics_table(val_df, test_df, out_dir):
+    """Supplementary table reporting fold-to-fold stability. Two stacked sections:
+    per-fold out-of-fold (OOF) validation metrics with their mean +/- SD across the
+    five folds, and the held-out-test metrics per fold model with their mean +/- SD
+    across the five fold models. AUROC/AUPRC/bACC only. Sensitivity and specificity
+    are reported in the confusion-matrix figure (Supp. Fig. 2), and 95% bootstrap CIs
+    in Figure 2, so neither is repeated here."""
     os.makedirs(out_dir, exist_ok=True)
+    tbl_metrics = ["AUROC", "AUPRC", "bACC"]
     rows = []
     for _, r in val_df.sort_values("fold").iterrows():
         rows.append({"Split": f"OOF fold {int(r['fold'])}",
-                     **{m: f"{r[m]:.2f}" for m in METRICS}})
+                     **{m: f"{r[m]:.2f}" for m in tbl_metrics}})
     rows.append({"Split": "OOF mean ± SD",
-                 **{m: f"{val_df[m].mean():.2f} ± {val_df[m].std():.2f}" for m in METRICS}})
-    ci = _metric_ci(y_true, p_test_ens, thr_star, ids=ids_test, seed=2)
-    rows.append({"Split": "Held-out test (ensemble) [95% CI]",
-                 **{m: f"{ci[m][0]:.2f} [{ci[m][1]:.2f}, {ci[m][2]:.2f}]" for m in METRICS}})
-    out  = pd.DataFrame(rows)[["Split"] + METRICS]
-    path = os.path.join(out_dir, "supplementary_table_fold_metrics.csv")
+                 **{m: f"{val_df[m].mean():.2f} ± {val_df[m].std():.2f}" for m in tbl_metrics}})
+    for _, r in test_df.sort_values("fold").iterrows():
+        rows.append({"Split": f"Held-out test fold {int(r['fold'])}",
+                     **{m: f"{r[m]:.2f}" for m in tbl_metrics}})
+    rows.append({"Split": "Held-out test mean ± SD",
+                 **{m: f"{test_df[m].mean():.2f} ± {test_df[m].std():.2f}" for m in tbl_metrics}})
+    out  = pd.DataFrame(rows)[["Split"] + tbl_metrics]
+    path = os.path.join(out_dir, "supp_table8_per_fold_detection.csv")
     out.to_csv(path, index=False)
     print("saved", path)
     return path
@@ -904,9 +928,8 @@ def generate_figures():
     val_df, test_df, y_true, p_test_ens = compute_fold_metrics(thr_star, y_oof, p_oof, df)
     plot_fig2(y_oof, p_oof, y_true, p_test_ens, thr_star,
               ids_oof=ids_oof, ids_test=ids_test)
-    save_fold_metrics_table(val_df, y_true, p_test_ens, thr_star,
-                            os.path.join(os.path.dirname(FIG_DIR), "supp_tables"),
-                            ids_test=ids_test)
+    save_fold_metrics_table(val_df, test_df,
+                            os.path.join(os.path.dirname(FIG_DIR), "supp_tables"))
 
     print(f"\n{'-'*66}\n  FIGURE 3  -  Severity score distribution (held-out test + OOF)\n{'-'*66}")
     plot_fig3(df, threshold_z)
