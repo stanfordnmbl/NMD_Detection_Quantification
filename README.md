@@ -48,7 +48,7 @@ The de-identified Neuromuscular OpenCap Dataset and demographics CSV (nmd_openca
 are hosted on Zenodo at [this link](https://doi.org/10.5281/zenodo.22309771). 
 Download them into a `datadir/` folder and unzip the dataset (`zenodo_get` comes with the environment). 
 
-**If you do not want to download the entire dataset,** you can reproduce our results using the pre-inferenced CSVs. To do this, download only `nmd_opencap_participant_info.csv` directly from the Zenodo dataset webpage, save that file to your `datadir`, and skip to the instructions for **Option 2** in Section 3 below. 
+**If you do not want to download the entire dataset,** you can reproduce our results using the pre-inferenced CSVs. To do this, download only `nmd_opencap_participant_info.csv` directly from the [Zenodo dataset webpage](https://doi.org/10.5281/zenodo.22309771), save that file to your `datadir`, and skip to the instructions for **Option 2** in Section 3 below. 
 
 
 To download the entire dataset, navigate to the `nmd_opencap_wkdir` directory you created above and execute the following: 

@@ -438,43 +438,6 @@ def select_threshold():
     return thr_star, y_oof, p_oof, ids_oof
  
  
-def compute_fold_metrics(thr_star, y_oof, p_oof, df):
-    val_rows = []
-    for fold in range(1, K+1):
-        d = np.load(os.path.join(CV_PRED_DIR, f"cv_fold{fold}_val_preds.npz"),
-                    allow_pickle=True)
-        y = np.asarray(d["y"]).reshape(-1)
-        p = np.asarray(d["p"]).reshape(-1)
-        _sn, _sp = _sens_spec(y, (p >= thr_star).astype(int))
-        val_rows.append({
-            "fold":  fold,
-            "AUROC": roc_auc_score(y, p) if len(np.unique(y)) > 1 else np.nan,
-            "AUPRC": average_precision_score(y, p) if len(np.unique(y)) > 1 else np.nan,
-            "bACC":  balanced_accuracy_score(y, (p >= thr_star).astype(int)),
-            "Sensitivity": _sn, "Specificity": _sp,
-        })
-    val_df = pd.DataFrame(val_rows)
- 
-    y_true    = df["true_label"].astype(int).to_numpy()
-    prob_cols = [c for c in df.columns if c.startswith("prob_disease_f")]
-    folds_in  = sorted(set(map(foldnum, prob_cols)))
-    test_rows = []
-    for fold in folds_in:
-        p = df[f"prob_disease_f{fold}"].astype(float).to_numpy()
-        _sn, _sp = _sens_spec(y_true, (p >= thr_star).astype(int))
-        test_rows.append({
-            "fold":  fold,
-            "AUROC": roc_auc_score(y_true, p) if len(np.unique(y_true)) > 1 else np.nan,
-            "AUPRC": average_precision_score(y_true, p) if len(np.unique(y_true)) > 1 else np.nan,
-            "bACC":  balanced_accuracy_score(y_true, (p >= thr_star).astype(int)),
-            "Sensitivity": _sn, "Specificity": _sp,
-        })
-    test_df    = pd.DataFrame(test_rows)
-    p_test_ens = df["prob_disease_mean"].astype(float).to_numpy()
-
-    return val_df, test_df, y_true, p_test_ens
- 
- 
 # ── 3) Fig 2: Classification performance ──────────────────────────────────────
  
 def _metric_ci(y, p, thr, ids=None, n_boot=5000, seed=0):
@@ -509,33 +472,6 @@ def _metric_ci(y, p, thr, ids=None, n_boot=5000, seed=0):
             boots[m].append(mm[m])
     return {m: (point[m], float(np.percentile(boots[m], 2.5)),
                 float(np.percentile(boots[m], 97.5))) for m in METRICS}
-
-
-def save_fold_metrics_table(val_df, test_df, out_dir):
-    """Supplementary table reporting fold-to-fold stability. Two stacked sections:
-    per-fold out-of-fold (OOF) validation metrics with their mean +/- SD across the
-    five folds, and the held-out-test metrics per fold model with their mean +/- SD
-    across the five fold models. AUROC/AUPRC/bACC only. Sensitivity and specificity
-    are reported in the confusion-matrix figure (Supp. Fig. 2), and 95% bootstrap CIs
-    in Figure 2, so neither is repeated here."""
-    os.makedirs(out_dir, exist_ok=True)
-    tbl_metrics = ["AUROC", "AUPRC", "bACC"]
-    rows = []
-    for _, r in val_df.sort_values("fold").iterrows():
-        rows.append({"Split": f"OOF fold {int(r['fold'])}",
-                     **{m: f"{r[m]:.2f}" for m in tbl_metrics}})
-    rows.append({"Split": "OOF mean ± SD",
-                 **{m: f"{val_df[m].mean():.2f} ± {val_df[m].std():.2f}" for m in tbl_metrics}})
-    for _, r in test_df.sort_values("fold").iterrows():
-        rows.append({"Split": f"Held-out test fold {int(r['fold'])}",
-                     **{m: f"{r[m]:.2f}" for m in tbl_metrics}})
-    rows.append({"Split": "Held-out test mean ± SD",
-                 **{m: f"{test_df[m].mean():.2f} ± {test_df[m].std():.2f}" for m in tbl_metrics}})
-    out  = pd.DataFrame(rows)[["Split"] + tbl_metrics]
-    path = os.path.join(out_dir, "supp_table8_per_fold_detection.csv")
-    out.to_csv(path, index=False)
-    print("saved", path)
-    return path
 
 
 def plot_fig2(y_oof, p_oof, y_true, p_test_ens, thr_star, ids_oof=None, ids_test=None):
@@ -925,11 +861,12 @@ def generate_figures():
     threshold_z = (logit_thr - ctl_mean) / ctl_std
 
     print(f"\n{'-'*66}\n  FIGURE 2  -  Classification performance\n{'-'*66}")
-    val_df, test_df, y_true, p_test_ens = compute_fold_metrics(thr_star, y_oof, p_oof, df)
+    y_true     = df["true_label"].astype(int).to_numpy()
+    p_test_ens = df["prob_disease_mean"].astype(float).to_numpy()
     plot_fig2(y_oof, p_oof, y_true, p_test_ens, thr_star,
               ids_oof=ids_oof, ids_test=ids_test)
-    save_fold_metrics_table(val_df, test_df,
-                            os.path.join(os.path.dirname(FIG_DIR), "supp_tables"))
+    # Supplementary Table 8 (per-fold detection metrics) is built by
+    # make_supplementary_figures_tables.py, not here.
 
     print(f"\n{'-'*66}\n  FIGURE 3  -  Severity score distribution (held-out test + OOF)\n{'-'*66}")
     plot_fig3(df, threshold_z)
@@ -1089,8 +1026,8 @@ SECTIONS = [
         ("weight",     "Weight (kg)"),
     ]),
     ("Functional measures", "medrange", [
-        ("tft_10mwrt", "10 m run time (s)"),
-        ("tft_10mwt",  "10 m walk time (s)"),
+        ("tft_10mwrt", "10m run time (s)"),
+        ("tft_10mwt",  "10m walk time (s)"),
         ("tft_tug",    "TUG time (s)"),
         ("tft_5xsts",  "5xSTS time (s)"),
         ("brooke",     "Brooke score"),
@@ -1297,8 +1234,8 @@ if __name__ == "__main__":
     # Render the main tables to LaTeX/PDF/PNG automatically (no separate step).
     import create_latex_tables as clt
     clt.render_main_tables(OUT_DIR)
-    _supp_dir = os.path.join(os.path.dirname(OUT_DIR), "supp_tables")
-    clt.render_fold_metrics(_supp_dir)
+    # Supplementary Table 8 (per-fold detection) is rendered by
+    # make_supplementary_figures_tables.py, not here.
 
     # View the figures + rendered table images one at a time: each opens in a
     # window and CLOSING it advances to the next (the paper1_code plt.show() flow).
