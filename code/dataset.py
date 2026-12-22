@@ -8,9 +8,7 @@ import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import Dataset
-from pathlib import Path
 from scipy.signal import butter, filtfilt
-from sklearn.model_selection import train_test_split
 
 
 # ── Constants ──────────────────────────────────────────────────────────────────
@@ -243,65 +241,6 @@ def load_release_samples(dataset_root, demographics_csv):
 
 # ── Train/val/test split ───────────────────────────────────────────────────────
 
-def split_train_val_test(samples, val_frac=0.10, test_frac=0.10, seed=42):
-    """
-    Grouped, stratified split by digbi_id.
-    - All visits for a participant stay in the same split.
-    - Binary label proportions (CTL vs NMD) are stratified at the participant level.
-    - Hard assertions verify no participant ID overlap across splits.
-    """
-    digbi_ids = np.array([s['digbi_id'] for s in samples])
-    labels    = np.array([s['label']    for s in samples])
-    unique_ids = np.unique(digbi_ids)
-
-    id2label = {}
-    for pid in unique_ids:
-        idx = np.where(digbi_ids == pid)[0]
-        lbls = labels[idx]
-        if len(set(lbls)) > 1:
-            print(f"Mixed labels for {pid}: {list(lbls)}; using majority.")
-        id2label[pid] = int(np.round(lbls.mean()))
-
-    unique_labels = np.array([id2label[pid] for pid in unique_ids])
-
-    train_ids, holdout_ids = train_test_split(
-        unique_ids,
-        test_size=(val_frac + test_frac),
-        random_state=seed,
-        stratify=unique_labels
-    )
-
-    holdout_labels = np.array([id2label[pid] for pid in holdout_ids])
-    val_ids, test_ids = train_test_split(
-        holdout_ids,
-        test_size=test_frac / (val_frac + test_frac),
-        random_state=seed,
-        stratify=holdout_labels
-    )
-
-    def subset(keep_ids):
-        keep = set(keep_ids)
-        return [s for s in samples if s['digbi_id'] in keep]
-
-    train_samples = subset(train_ids)
-    val_samples   = subset(val_ids)
-    test_samples  = subset(test_ids)
-
-    # Verify no leakage
-    assert set(train_ids).isdisjoint(set(val_ids)),  "Leak: train & val share IDs"
-    assert set(train_ids).isdisjoint(set(test_ids)), "Leak: train & test share IDs"
-    assert set(val_ids).isdisjoint(set(test_ids)),   "Leak: val & test share IDs"
-    print("No participant ID leakage across splits.")
-
-    for name, split in [("Train", train_samples), ("Val", val_samples), ("Test", test_samples)]:
-        ids = sorted(set(s['digbi_id'] for s in split))
-        y = [s['label'] for s in split]
-        print(f"{name:5s}  participants={len(ids):3d}  visits={len(split):3d}  "
-              f"CTL={y.count(0)}  NMD={y.count(1)}")
-
-    return train_samples, val_samples, test_samples
-
-
 # ── Normalizer ─────────────────────────────────────────────────────────────────
 
 def build_task_vocab(samples):
@@ -458,7 +397,6 @@ def collate_visits(batch):
         digbi_ids:     list[str]
         dates:         list[str]
     """
-    B = len(batch)
     digbi_ids = [b['digbi_id'] for b in batch]
     dates     = [b['date']     for b in batch]
     labels    = torch.stack([b['label'] for b in batch], dim=0)

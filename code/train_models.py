@@ -18,8 +18,6 @@ The prediction CSVs are produced separately by inference_models.py.
 """
 
 import os
-import re
-import glob
 import numpy as np
 import pandas as pd
 import torch
@@ -36,9 +34,7 @@ from sklearn.metrics import (roc_auc_score, average_precision_score,
 from sklearn.utils.class_weight import compute_sample_weight
 
 from dataset import (VisitDataset, collate_visits, build_task_vocab,
-                     fit_normalizer, fit_normalizer_per_task,
-                     filter_and_clean_tasks, build_participant_dict,
-                     flatten_visits_for_model, load_release_samples)
+                     fit_normalizer, fit_normalizer_per_task)
 from transformer_model import VisitTransformer, VisitTransformerPE
 
 # ── Constants ──────────────────────────────────────────────────────────────────
@@ -563,20 +559,6 @@ def visit_feature_dim(n_joints):
     return d
 
 
-def feature_names(joint_names=None):
-    """Names aligned with the feature vector, for importance reporting."""
-    joint_names = JOINT_NAMES if joint_names is None else joint_names
-    names = []
-    for stat in PER_JOINT_STATS:
-        names += [f"{j}__{stat}" for j in joint_names]
-    names.append("global__jerk")
-    if ADD_ASYMMETRY:
-        for stat in PER_JOINT_STATS:
-            names += [f"{base}__asym_{stat}" for base, _r, _l in
-                      bilateral_pairs(joint_names)]
-    return names
-
-
 def task_features(x_np, m_np):
     """x_np: [L, F] kinematics, m_np: [L] boolean mask (True=valid).
     Returns a 1D feature vector for this task. Trials with < 3 valid frames
@@ -678,10 +660,6 @@ def fit_model(name, X, y, rng):
 def prob_to_logit(p, eps=1e-6):
     p = np.clip(p, eps, 1 - eps)
     return np.log(p / (1 - p))
-
-
-def norm_key(did, date):
-    return (str(did).strip(), str(date).strip())
 
 
 # ── Data loading from the public dataset (keyed subid/visit) ──────────────────

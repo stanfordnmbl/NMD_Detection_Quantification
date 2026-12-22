@@ -25,9 +25,8 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")          # headless: build figures to files, never open windows
 import matplotlib.pyplot as plt
-import seaborn as sns
 from matplotlib.lines import Line2D
-from scipy.stats import spearmanr, pearsonr, mannwhitneyu
+from scipy.stats import spearmanr
 from sklearn.metrics import (
     roc_auc_score, average_precision_score,
     balanced_accuracy_score, precision_recall_curve
@@ -154,20 +153,6 @@ def prob_to_logit(p):
     return np.log(p / (1 - p))
  
  
-def bootstrap_mean_ci(values, n_boot=10000, alpha=0.05, seed=42):
-    rng    = np.random.default_rng(seed)
-    values = np.asarray(values, dtype=float)
-    values = values[~np.isnan(values)]
-    n      = len(values)
-    if n == 0:
-        return np.nan, np.nan, np.nan
-    boot = np.array([rng.choice(values, size=n, replace=True).mean()
-                     for _ in range(n_boot)])
-    return (float(values.mean()),
-            float(np.percentile(boot, 100*alpha/2)),
-            float(np.percentile(boot, 100*(1-alpha/2))))
- 
- 
 def cliffs_delta(x, y):
     x, y = np.asarray(x), np.asarray(y)
     gt = sum(np.sum(xi > y) for xi in x)
@@ -228,18 +213,6 @@ def _clustered_regband(ax, x, y, ids, line_kws, band_color, band_alpha,
     ax.plot(grid, a0 + b0 * grid, **line_kws)
  
  
-def foldnum(col):
-    return int(col.split("_f")[-1])
- 
- 
-def p_to_stars(p):
-    if p < 1e-4: return "****"
-    if p < 1e-3: return "***"
-    if p < 1e-2: return "**"
-    if p < 5e-2: return "*"
-    return "n.s."
- 
- 
 def style_axes(ax, grid_axis="y"):
     for s in ["top", "right"]:
         ax.spines[s].set_visible(False)
@@ -271,30 +244,11 @@ def panel_label(ax, label, x=-0.05, y=1.02, size=13):
             fontsize=size, fontweight="bold", va="bottom", ha="right", color="0.2")
  
  
-def add_negative_shade(ax, alpha=0.30):
-    x0, _ = ax.get_xlim()
-    if x0 < 0:
-        ax.axvspan(x0, 0, color="0.9", alpha=alpha, zorder=0)
- 
- 
-def add_threshold_shade(ax, threshold_z, alpha=0.30):
-    """Shade left of detection threshold — no border line."""
-    x0, _ = ax.get_xlim()
-    ax.axvspan(x0, threshold_z, color="0.9", alpha=alpha, zorder=0)
- 
- 
 def add_ctl_mean_shade(ax, alpha=0.30, boundary=0.0):
     """Shade left of `boundary` (default: CTL mean at 0) for visual emphasis."""
     x0, _ = ax.get_xlim()
     if x0 < boundary:
         ax.axvspan(x0, boundary, color="0.9", alpha=alpha, zorder=0)
- 
- 
-def add_sig_bar_h(ax, y1, y2, x, h, text):
-    ax.plot([x, x+h, x+h, x], [y1, y1, y2, y2],
-            color="0.25", linewidth=1.0, clip_on=False)
-    ax.text(x+h, (y1+y2)/2, text, va="center", ha="left",
-            fontsize=10, color="0.2")
  
  
 def savefig(fig, prefix):
@@ -521,11 +475,7 @@ def plot_fig2(y_oof, p_oof, y_true, p_test_ens, thr_star, ids_oof=None, ids_test
     axA.legend(frameon=False, loc="lower center", bbox_to_anchor=(0.5, 1.0),
                ncol=2, fontsize=9)
     panel_label(axA, "a", y=1.17)
-    # axA.set_title(r"$\bf{a}$" + f"  Validation vs held-out test (mean ± 95% CI)", fontsize=12, color="0.2")
-    # remove panel_label(axA, "a")
 
-   
- 
     axB.plot(rec_val,  prec_val,  color=VALID_COLOR, linewidth=2.2,
              label=f"Validation (AUPRC={auprc_val:.2f})")
     axB.plot(rec_test, prec_test, color=TEST_COLOR,  linewidth=2.2,
@@ -541,9 +491,6 @@ def plot_fig2(y_oof, p_oof, y_true, p_test_ens, thr_star, ids_oof=None, ids_test
     axB.legend(frameon=False, loc="lower left", fontsize=9)
     panel_label(axB, "b", y=1.17)
 
-    # axB.set_title(r"$\bf{b}$  Precision-Recall curves", fontsize=12, color="0.2")
-    # remove panel_label(axB, "b")
- 
     fig.tight_layout()
     savefig(fig, "fig2_performance")
  
@@ -684,7 +631,6 @@ def plot_fig5_tft(df):
         subset=tft_raw_cols + ["severity_z", "clinical_diagnosis"]).copy()
     df_complete["run_speed_mps"]  = 10 / df_complete["tmt_run_time"]
     df_complete["walk_speed_mps"] = 10 / df_complete["tmt_walk_time"]
-    n_total    = len(df)
     n_complete = len(df_complete)
     print(f"  Spearman rho vs severity score  (n={n_complete} visits with all 4 TFTs):")
  
@@ -880,13 +826,11 @@ def generate_figures():
     print(f"\n{'='*66}\n  Done. Figures 2-5 saved to {FIG_DIR}\n{'='*66}")
 
 
-
 # ══════════════════════════════════════════════════════════════════════════════
 #  TABLES (Table 1 diseases, Table 2 measures)
 # ══════════════════════════════════════════════════════════════════════════════
 
 OUT_DIR = None   # runs/<run-name>/results/tables (set in __main__)
-
 
 
 # ============================================================================
@@ -1121,7 +1065,6 @@ def generate_tables():
     build_table1()
     print("\n" + "#" * 60 + "\n#  TABLE 2 — measure spreads (NMD vs CTL)\n" + "#" * 60)
     build_table2_outputs()
-
 
 
 if __name__ == "__main__":
